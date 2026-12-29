@@ -47,7 +47,7 @@ The part after `@` picks the version:
 
 | | |
 | --- | --- |
-| `@v0.2.2` | Exactly that release |
+| `@v0.2.3` | Exactly that release |
 | `@v0.2` | The newest 0.2 release, so fixes only |
 | `@v0` | The newest 0 release |
 | `@main`, or a commit | That code, built on each run, which takes about half a minute |
@@ -148,11 +148,15 @@ On four processors, with the pages the default settings give unless noted:
 - `maxOpenPages` and `waitUntil` are new.
 - It uses the current Chrome in its new headless mode, not the Chromium of an old Puppeteer.
 - `inlineCss` finds the used CSS itself, not with minimalcss. It corrects relative `url()`
-  addresses, and leaves out the loadCSS polyfill, which current browsers do not need.
+  addresses, puts imported stylesheets in place of their `@import`, and leaves out the loadCSS
+  polyfill, which current browsers do not need.
 - Page errors show the browser's stack trace. `sourceMaps` has no effect.
 - `minifyHtml` covers the common html-minifier options. An option it does not know gives a
   warning. Minified CSS keeps the order of its selectors and the form of its values.
 - Pages with percent-encoded addresses are saved under their decoded names, as servers expect.
+- Addresses of the same page, such as `/a` and `/a/`, are done once.
+- With a `publicPath`, links outside it are not followed: they are another site's pages.
+- A run that fails before it saves a page removes its `200.html`, so it can be run again.
 - The built-in server listens on this machine only, and knows newer types such as WebAssembly.
 
 ## How it is built

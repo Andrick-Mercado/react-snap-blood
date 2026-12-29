@@ -16,18 +16,11 @@ priv const PAGE_SCRIPT: str = r#"async job => {
   const stylesheets = () => all("link[rel=stylesheet]");
   const route = url => url.replace(job.base, "");
 
-  if (job.waitForSelector) {
-    const end = Date.now() + 30000;
-    while (!document.querySelector(job.waitForSelector)) {
-      if (Date.now() > end) throw new Error("waitFor: nothing matched " + job.waitForSelector + " in 30 seconds");
-      await new Promise(resolve => setTimeout(resolve, 50));
-    }
-  }
-
   for (const origin of job.preconnect) head().appendChild(link({ rel: "preconnect", href: origin }));
   for (const href of job.preloadImages) (document.body || head()).appendChild(link({ rel: "preload", as: "image", href }));
 
-  const links = all("a,link[rel='alternate']").map(a => {
+  // An alternate of another type, such as a feed, is no page.
+  const links = all("a,link[rel='alternate']:not([type]),link[rel='alternate'][type='text/html']").map(a => {
     // The href of a link inside an SVG is an object.
     if (a.href && a.href.baseVal !== undefined) return new URL(a.href.baseVal, document.baseURI).href;
     return a.href;
@@ -48,10 +41,11 @@ priv const PAGE_SCRIPT: str = r#"async job => {
       } catch (e) { return whole; }
     });
     const squeezed = css => css.replace(/\/\*[^]*?\*\//g, "").replace(/\s+/g, " ").replace(/ ?([{}:;,>]) ?/g, "$1").length;
-    const dynamic = /::?(?:before|after|first-line|first-letter|placeholder|selection|backdrop|marker|file-selector-button|cue|part\([^)]*\)|-(?:webkit|moz|ms)-[\w-]+)(?:\([^)]*\))?|:(?:hover|focus-visible|focus-within|focus|active|visited|target|checked|disabled|enabled|invalid|valid|open|popover-open|autofill)(?![\w-])/gi;
+    // The first part keeps escapes, as in the class name `.dark\:placeholder-gray`.
+    const dynamic = /(\\[^])|::?(?:before|after|first-line|first-letter|placeholder|selection|backdrop|marker|file-selector-button|cue|part\([^)]*\)|-(?:webkit|moz|ms)-[\w-]+)(?![\w-])(?:\([^)]*\))?|:(?:hover|focus-visible|focus-within|focus|active|visited|target|checked|disabled|enabled|invalid|valid|open|popover-open|autofill)(?![\w-])/gi;
     // Rules for a state the page is not in now, such as `:hover`, count when the element exists.
     const used = selector => {
-      const plain = selector.replace(dynamic, "").replace(/\s*([>+~,])\s*/g, "$1").trim().replace(/([>+~,]|^)(?=[>+~,]|$)/g, "$1*");
+      const plain = selector.replace(dynamic, (whole, escape) => escape || "").replace(/\s*([>+~,])\s*/g, "$1").trim().replace(/([>+~,]|^)(?=[>+~,]|$)/g, "$1*");
       try { return document.querySelector(plain) !== null; } catch (e) { return true; }
     };
     const critical = rules => Array.from(rules).map(rule => {
@@ -63,15 +57,73 @@ priv const PAGE_SCRIPT: str = r#"async job => {
       }
       return rule.cssText;
     }).join("");
+    const inside = (kind, rule, css) => rule ? kind + " " + rule + "{" + css + "}" : css;
+    // An `@import` only counts at the start of a stylesheet, so its rules take its place. One of
+    // another site cannot be read, and goes to the start of the page's own CSS.
+    const foreign = [];
+    const unreadable = new Error("this stylesheet has to stay a link");
+    const expand = async (css, from, above, limited, files) => {
+      const comment = /^(?:\s|\/\*[^]*?\*\/|<!--|-->)+/, charset = /^@charset\s[^;]*;/i, layers = /^@layer\s[^;{]*;/i;
+      const statement = /^@import\s*(?:url\(\s*(?:"([^"]*)"|'([^']*)'|([^\s"')]*))\s*\)|"([^"]*)"|'([^']*)')([^;]*)(?:;|$)/i;
+      let start = "";
+      for (let found; found = comment.exec(css) || charset.exec(css) || layers.exec(css) || statement.exec(css); css = css.slice(found[0].length)) {
+        if (!/^@import/i.test(found[0])) {
+          if (!charset.test(found[0])) start += found[0];
+          continue;
+        }
+        const address = new URL(found.slice(1, 6).find(Boolean) || "", from);
+        let rest = found[6].replace(/\/\*[^]*?\*\//g, " ").trim();
+        if (address.origin !== new URL(from).origin) {
+          if (limited) throw unreadable;
+          foreign.push("@import url(" + JSON.stringify(address.href) + ")" + (rest && " " + rest) + ";");
+          continue;
+        }
+        const layer = /^layer(?:\(([^)]*)\)|(?![\w(-]))/i.exec(rest);
+        if (layer) rest = rest.slice(layer[0].length).trim();
+        let supports = "";
+        if (/^supports\(/i.test(rest)) {
+          let end = 8, depth = 0;
+          do { depth += { "(": 1, ")": -1 }[rest[end]] || 0; end++; } while (depth && end < rest.length);
+          supports = rest.slice(8, end);
+          // A bare declaration already has the brackets that `@supports` wants.
+          rest = rest.slice(end).trim();
+        }
+        address.hash = "";
+        if (above.includes(address.href)) continue;
+        const answer = await fetch(address.href).catch(() => null);
+        // The browser leaves these out too, such as the page a server answers for a missing file.
+        if (!answer || !answer.ok || !(answer.headers.get("content-type") || "").includes("css")) continue;
+        let inner = await expand(await answer.text(), answer.url || address.href, above.concat(address.href), limited || layer || supports || rest, files);
+        if (layer) inner = "@layer " + (layer[1] || "") + "{" + inner + "}";
+        start += inside("@media", rest, inside("@supports", supports, inner)) + "\n";
+        files.push(route(address.href));
+      }
+      return start + rebase(css, from);
+    };
     const sheets = [];
     for (const tag of stylesheets()) {
       let rules;
       // Another site's stylesheet cannot be read. It stays a normal link.
       try { rules = tag.sheet && tag.sheet.cssRules; } catch (e) {}
       if (!rules) continue;
-      const text = await (await fetch(tag.href)).text();
-      const wrap = css => tag.media && tag.media !== "all" ? "@media " + tag.media + "{" + css + "}" : css;
-      sheets.push({ tag, text: wrap(rebase(text, tag.href)), critical: wrap(rebase(critical(rules), tag.href)) });
+      const media = tag.media !== "all" && tag.media;
+      const files = [route(tag.href)];
+      const before = foreign.length;
+      let text;
+      try {
+        text = await expand(await (await fetch(tag.href)).text(), tag.href, [tag.href], media, files);
+      } catch (e) {
+        if (e !== unreadable) throw e;
+        foreign.length = before;
+        continue;
+      }
+      let small;
+      if (Array.from(rules).some(rule => rule.type === 3)) {
+        const whole = new CSSStyleSheet();
+        whole.replaceSync(text);
+        small = critical(whole.cssRules);
+      } else small = rebase(critical(rules), tag.href);
+      sheets.push({ tag, files, text: inside("@media", media, text), critical: inside("@media", media, small) });
     }
     if (sheets.length) {
       let small = sheets.map(sheet => sheet.critical).join("");
@@ -80,11 +132,11 @@ priv const PAGE_SCRIPT: str = r#"async job => {
       const inlineAll = squeezed(small) * 2 >= squeezed(whole);
       const style = document.createElement("style");
       style.type = "text/css";
-      style.textContent = inlineAll ? whole : small;
+      style.textContent = foreign.join("") + (inlineAll ? whole : small);
       cssBytes = new Blob([style.textContent]).size;
       head().appendChild(style);
       if (inlineAll) {
-        inlined = sheets.map(sheet => route(sheet.tag.href));
+        inlined = sheets.flatMap(sheet => sheet.files);
         sheets.forEach(sheet => sheet.tag.remove());
       } else {
         const fallback = document.createElement("noscript");
@@ -157,12 +209,23 @@ priv const PAGE_SCRIPT: str = r#"async job => {
   return { links, html: html.replace(/react-snap-onload/g, "onload"), title: document.title, url: location.href, inlined, cssBytes };
 }"#
 
+/// Waits for an element. A script of its own, because the page can leave for another address
+/// meanwhile, and the wait then goes on there.
+priv const SEEK_SCRIPT: str = r#"async (selector, wait) => {
+  const end = Date.now() + wait;
+  while (!document.querySelector(selector)) {
+    if (Date.now() > end) throw new Error("waitFor: nothing matched " + selector + " in 30 seconds");
+    await new Promise(resolve => setTimeout(resolve, 50));
+  }
+}"#
+
+/// The expression that waits at most `ms` for an element that matches `css`.
+pub fn seek_expression(css: str, ms: u64) -> str { "($SEEK_SCRIPT)(${std.json.encode(css)},$ms)" }
+
 /// What the page script is told, in the names it uses.
 @derive(std.Json)
 pub struct PageJob {
     base: str
-    @std.Json(rename: "waitForSelector")
-    wait_for_selector: str
     preconnect: Vec<str>
     @std.Json(rename: "preloadImages")
     preload_images: Vec<str>

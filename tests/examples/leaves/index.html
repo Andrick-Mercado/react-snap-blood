@@ -1,0 +1,11 @@
+<!DOCTYPE html>
+<html lang="en">
+<head><meta charset="utf-8"></head>
+<body>
+  <script>
+    // Leaves after the page counts as loaded, while `waitFor` is waiting for the element.
+    if (location.pathname === "/") setTimeout(() => location.href = "/next", 900);
+    else setTimeout(() => document.body.innerHTML = "<p id=\"ready\">here</p>", 700);
+  </script>
+</body>
+</html>

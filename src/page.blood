@@ -10,6 +10,8 @@ pub enum Phase {
     Loading
     /// The page is loaded and `waitFor` runs until this time.
     Waiting { until: u64 }
+    /// The element that `waitFor` names is being waited for.
+    Seeking
     /// Responses to keep for `cacheAjaxRequests` are still being fetched from Chrome.
     Reading
     /// The page script is running.
@@ -48,6 +50,10 @@ pub struct Page {
     setup_left: u64 = 0
     /// Whether the page's own document has loaded with all it asked for.
     loaded: bool = false
+    /// Until when the element that `waitFor` names may take to appear, or 0 before the wait.
+    seek_until: u64 = 0
+    /// The document in which it is being waited for.
+    seek_loader: str = ""
     /// Since when the page only waits, or 0.
     idle_since: u64 = 0
     /// Whether Chrome confirmed the navigation. Events before that are about the blank page.
@@ -122,6 +128,19 @@ pub fn Page.detach(mut p: Page, id: str, moved: bool) {
         if moved && i == 0 { return }
         if p.frame_requests.remove(id) is .Some(request) { let _ = p.requests.remove(request) }
         let _ = try p.frames.remove(i)
+    }
+}
+
+/// The page's own document.
+pub fn Page.document(p: Page) -> str { if p.frames.is_empty() { "" } else { p.frames[0].loader.clone() } }
+
+/// The page left for another address while it was waited for, so it loads again.
+pub fn Page.left(mut p: Page) {
+    p.phase = .Loading
+    // Chrome may tell about the new document only after this. Until then the old one still counts.
+    if !p.frames.is_empty() && p.frames[0].loader == p.seek_loader {
+        p.frames[0].quiet = false
+        p.loaded = false
     }
 }
 
@@ -234,6 +253,23 @@ test "page: a frame in another process holds nothing up" {
     assert p.is_quiet() && p.requests.is_empty()
     p.lifecycle("child", "next", "init")
     assert !p.is_quiet()
+}
+
+test "page: loads again when it leaves while it is waited for" {
+    // Chrome can tell about the new document before or after the wait ends.
+    for early in [true, false] {
+        let p = Page.new(0, "/", 0)
+        p.arrive("main", "old")
+        p.lifecycle("main", "old", "networkIdle")
+        p.phase = .Seeking
+        p.seek_loader = p.document()
+        if early { p.lifecycle("main", "new", "init") }
+        p.left()
+        assert p.phase is .Loading && !p.is_quiet()
+        if !early { p.lifecycle("main", "new", "init") }
+        p.lifecycle("main", "new", "networkIdle")
+        assert p.is_quiet()
+    }
 }
 
 test "page: only waits once it has loaded and asks for nothing" {

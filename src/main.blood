@@ -1,7 +1,7 @@
 /// The command line: prerenders the site that `package.json` in the current directory describes.
 namespace react_snap
 
-pub const VERSION: str = "0.2.2"
+pub const VERSION: str = "0.2.3"
 
 priv const HELP: str = "Prerenders a single-page app into static HTML with headless Chrome.
 
@@ -39,6 +39,14 @@ priv fn listen(options: Options) -> std.os.Fd needs { std.sys.Net } fails { Snap
     }
 }
 
+/// The end of a run. One that saved no page left the build as it was, so its `200.html` goes when
+/// it is `fresh`: the next run would take it for a sign that the build is done already.
+priv fn settle(ended: Crawled, fresh: Option<str>) -> bool needs { std.sys.Fs } fails { SnapError } {
+    if !ended.well && !ended.saved && fresh is .Some(file) { std.sys.Fs.remove(file) ?? () }
+    if ended.problem is .Some(message) { fail SnapError { message: message.clone() } }
+    ended.well
+}
+
 /// Prerenders the site below `root` as `options` asks. Answers whether every page went well.
 pub fn snap(root: str, options: Options) -> bool
     needs { std.sys.Process, std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Clock, std.sys.Net, std.sys.Poll, std.tasks.Tasks }
@@ -50,10 +58,16 @@ pub fn snap(root: str, options: Options) -> bool
         fail SnapError { message: "200.html is present in the sourceDir ($source). You can not run react-snap twice - this will break the build" }
     }
     copy_page("$source/index.html", "$source/200.html")?
+    let fresh: Option<str> = if same && options.save_as is .Html { .Some("$source/200.html") } else { .None }
     if !same && options.save_as is .Html { copy_page("$source/index.html", "$destination/200.html")? }
-    if options.external_server { return crawl(options, source, destination) catch { e => fail SnapError { message: e.message } } }
+    if options.external_server { return settle(crawl(options, source, destination), fresh)? }
 
-    let listener = listen(options)?
+    let listener = listen(options) catch {
+        e => {
+            if fresh is .Some(file) { std.sys.Fs.remove(file) ?? () }
+            fail e
+        }
+    }
     defer std.sys.Net.close_quiet(move listener)
     let served = options.clone()
     served.port = std.sys.Net.local_port(listener) catch { std.sys.IoError { .. } => options.port }
@@ -67,15 +81,12 @@ pub fn snap(root: str, options: Options) -> bool
                 http.serve_on(listener, how, |_ms: u64| -> http.TickAction { if stop.load(.Acquire) { .Stop } else { .Continue } }) catch { _ => () }
             }
         }
-        let crawled = try crawl(served, source, destination)
+        let crawled = crawl(served, source, destination)
         stop.store(true, .Release)
         std.tasks.Task.join_ok(move server)
         crawled
     }
-    match ended {
-        .Ok(well) => well
-        .Err(e) => fail SnapError { message: e.message.clone() }
-    }
+    settle(ended, fresh)?
 }
 
 priv fn run_here() -> bool

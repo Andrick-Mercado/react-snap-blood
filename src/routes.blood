@@ -28,6 +28,10 @@ pub fn saved_name(route: str, public_path: str) -> Option<str> {
     if path.ends_with("/") { .Some("${path}index") } else { .Some("$path/index") }
 }
 
+/// What tells the page at `route` apart from others: the file it is saved in. `/a`, `/a/` and
+/// `/a/index.html` are one page, and so are `/café` and `/caf%C3%A9`.
+pub fn page_key(route: str, public_path: str) -> str { saved_name(route, public_path) ?? route.clone() }
+
 /// Where the picture of the page at `route` is saved, in the same terms: `/a/` becomes `/a`.
 pub fn picture_name(route: str, public_path: str) -> Option<str> {
     let .Some(name) = saved_name(route, public_path) else { return .None }
@@ -41,6 +45,19 @@ pub fn names_other_file(route: str) -> bool {
     let name = path[(std.text.rfind(path, "/") catch { NotFound {} => return false }) + 1..path.len()]
     let dot = std.text.rfind(name, ".") ?? 0
     dot > 0 && name[dot..name.len()] != ".html"
+}
+
+priv fn is_hex(c: u8) -> bool { std.text.is_ascii_digit(c) || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F') }
+
+/// Whether the built-in server's router refuses `route` before the site is asked: it does so for an
+/// encoded slash, as in `/tag/a%2Fb`, and for a `%` that starts no escape, as in `/tag/100%`.
+pub fn is_refused(route: str) -> bool {
+    for i in 0..route.len() {
+        if route.byte(i) != '%' { continue }
+        if i + 2 >= route.len() || !is_hex(route.byte(i + 1)) || !is_hex(route.byte(i + 2)) { return true }
+        if route.byte(i + 1) == '2' && (route.byte(i + 2) == 'F' || route.byte(i + 2) == 'f') { return true }
+    }
+    false
 }
 
 /// `path` without the slash at its end, for comparing addresses.
@@ -78,6 +95,14 @@ test "routes: every page gets its own file" {
     assert saved_name("/caf%C3%A9/", "") == .Some("/café/index")
 }
 
+test "routes: addresses of one page" {
+    assert page_key("/a", "") == page_key("/a/", "") && page_key("/a", "") == page_key("/a/index.html", "")
+    assert page_key("/", "") == page_key("/index.html", "")
+    assert page_key("/café/", "") == page_key("/caf%C3%A9", "")
+    assert page_key("/app", "/app") == page_key("/app/", "/app")
+    assert page_key("/a", "") != page_key("/a.html", "") && page_key("/a", "") != page_key("/b", "")
+}
+
 test "routes: pictures" {
     assert picture_name("/", "") == .Some("/index")
     assert picture_name("/a/", "") == .Some("/a")
@@ -93,6 +118,11 @@ test "routes: no page is saved outside the output" {
 test "routes: files that are not pages" {
     assert names_other_file("/a.pdf") && names_other_file("/a/b.png")
     assert !names_other_file("/a.html") && !names_other_file("/a.b/c") && !names_other_file("/") && !names_other_file("/a/")
+}
+
+test "routes: addresses that the server refuses" {
+    for route in ["/a%2Fb", "/a%2fb", "/100%", "/%4", "/%zz/a"] { assert is_refused(route) }
+    for route in ["/", "/a/b", "/caf%C3%A9", "/a%20b", "/%2E"] { assert !is_refused(route) }
 }
 
 test "routes: origins" {
