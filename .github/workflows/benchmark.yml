@@ -1,0 +1,54 @@
+name: Benchmark
+
+# Run by hand from the Actions tab. Times this version against the original react-snap@1.23.0 and
+# shows the result on the run's summary page. bench/README.md says what is measured.
+on:
+  workflow_dispatch:
+    inputs:
+      runs:
+        description: Timed runs of each version on each site
+        default: "5"
+
+permissions:
+  contents: read
+
+jobs:
+  benchmark:
+    name: Compare with react-snap@1.23.0
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+      - name: Get both versions
+        run: |
+          scripts/get-react-snap.sh "$RUNNER_TEMP/react-snap"
+          PUPPETEER_SKIP_CHROMIUM_DOWNLOAD=1 npm install --no-audit --no-fund --prefix "$RUNNER_TEMP/original" react-snap@1.23.0
+      - name: Get the published portfolio site
+        uses: actions/checkout@v7
+        with:
+          repository: Andrick-Mercado/Andrick-Mercado.github.io
+          ref: deployment-branch
+          path: published
+      - name: Get its settings
+        uses: actions/checkout@v7
+        with:
+          repository: Andrick-Mercado/Andrick-Mercado.github.io
+          path: site
+          sparse-checkout: prerender
+      - name: Undo its prerendering
+        run: bench/unprerender.sh published site/prerender/package.json "$RUNNER_TEMP/portfolio"
+      - name: Measure
+        env:
+          RUNS: ${{ inputs.runs }}
+        run: |
+          node bench/bench.mjs --blood "$RUNNER_TEMP/react-snap" \
+            --original "$RUNNER_TEMP/original/node_modules/react-snap/run.js" \
+            --portfolio "$RUNNER_TEMP/portfolio" --runs "$RUNS" --setup \
+            --json "$RUNNER_TEMP/benchmark.json" --markdown "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: benchmark
+          path: ${{ runner.temp }}/benchmark.json

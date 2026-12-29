@@ -132,6 +132,8 @@ each page: only a script can read or change a page's DOM.
 | `src/crawler.blood`, `page.blood`, `routes.blood` | The queue, the state of a page, and addresses |
 | `src/html.blood`, `html_tokens.blood`, `css.blood` | The minifiers |
 
+[bench](bench/README.md) compares its speed with the original's.
+
 `blood test` runs everything. `src/snap_tests.blood` is react-snap's own test suite and needs
 Chrome.
 
