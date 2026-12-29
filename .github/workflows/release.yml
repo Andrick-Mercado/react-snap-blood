@@ -1,9 +1,9 @@
 name: Release
 
-# Pushing a tag such as v0.1.0 publishes the Linux program.
+# Run by hand from the Actions tab. Publishes the Linux program under a new tag with the version
+# in src/main.blood, such as v0.1.0. Fails when that release is already there.
 on:
-  push:
-    tags: [ 'v*' ]
+  workflow_dispatch:
 
 permissions:
   contents: read
@@ -14,6 +14,7 @@ jobs:
 
   release:
     needs: test
+    if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     permissions:
@@ -23,9 +24,10 @@ jobs:
       - name: Build
         run: |
           scripts/get-react-snap.sh "$PWD/dist/react-snap-linux-x64"
-          test "$(dist/react-snap-linux-x64 --version)" = "react-snap-blood ${GITHUB_REF_NAME#v}"
+          version=$(dist/react-snap-linux-x64 --version)
+          echo "TAG=v${version##* }" >> "$GITHUB_ENV"
           cd dist && sha256sum react-snap-linux-x64 > SHA256SUMS
       - name: Publish
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh release create "$GITHUB_REF_NAME" --verify-tag --generate-notes dist/react-snap-linux-x64 dist/SHA256SUMS
+        run: gh release create "$TAG" --target "$GITHUB_SHA" --generate-notes dist/react-snap-linux-x64 dist/SHA256SUMS

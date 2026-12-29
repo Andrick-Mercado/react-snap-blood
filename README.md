@@ -19,7 +19,7 @@ GitHub's Ubuntu runners have Chrome, so one step is enough:
 
 ```yaml
 - name: Prerender
-  uses: Andrick-Mercado/react-snap-blood@v0.1.0
+  uses: Andrick-Mercado/react-snap-blood@main
   with:
     working-directory: prerender   # where the package.json with "reactSnap" is
 ```
@@ -31,8 +31,9 @@ It takes the place of a step such as `run: npx --yes react-snap@1.23.0`.
 | `working-directory` | `.` | The directory of the `package.json` with the settings |
 | `chrome-path` | | The Chrome to use, when it is not the installed one or `PUPPETEER_EXECUTABLE_PATH` |
 
-At a release tag the action downloads that release's program and checks its SHA-256 sum. At a
-branch or a commit it installs Blood and builds the program first, which takes a little longer.
+At `@main` or a commit, the action installs Blood and builds the program first, which takes about
+half a minute. At a release tag, such as `@v0.1.0`, it downloads that release's program and checks
+its SHA-256 sum.
 
 ## Use it on your computer
 
