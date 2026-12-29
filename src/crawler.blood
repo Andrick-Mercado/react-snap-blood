@@ -12,6 +12,7 @@ priv const TICK_NS: u64 = 50_000_000
 priv enum Ask {
     Target
     Attach
+    Setup
     Navigate
     Body { route: str }
     Script
@@ -115,9 +116,9 @@ priv fn is_site_file(route: str, source: str, public_path: str) -> bool needs { 
     std.sys.Fs.exists("$source$path") ?? false
 }
 
-/// Sets a new tab up and sends it to its page.
-priv fn Crawl.prepare(mut c: Crawl, mut chrome: Chrome, i: u64) needs { std.sys.Process, std.sys.Clock } fails { ChromeError } {
-    let session = c.pages[i].session.clone()
+/// Sets a new tab up. Chrome can crash when a page starts to load before this is done, so
+/// [[Crawl.navigate]] follows only once every step is answered.
+priv fn Crawl.prepare(mut c: Crawl, mut chrome: Chrome, i: u64) needs { std.sys.Process } fails { ChromeError } {
     let setup: Vec<(str, str)> = [
         ("Page.enable", "{}"),
         ("Page.setLifecycleEventsEnabled", "{\"enabled\":true}"),
@@ -134,7 +135,11 @@ priv fn Crawl.prepare(mut c: Crawl, mut chrome: Chrome, i: u64) needs { std.sys.
     }
     if c.options.ignore_https_errors { setup.push(("Security.setIgnoreCertificateErrors", "{\"ignore\":true}")) }
     if c.options.skip_third_party { setup.push(("Fetch.enable", "{\"patterns\":[{\"urlPattern\":\"*\"}]}")) }
-    for step in setup { let _ = chrome.send(session, step.0, step.1)? }
+    c.pages[i].setup_left = setup.len()
+    for step in setup { c.ask(mut chrome, i, .Setup, step.0, step.1)? }
+}
+
+priv fn Crawl.navigate(mut c: Crawl, mut chrome: Chrome, i: u64) needs { std.sys.Process, std.sys.Clock } fails { ChromeError } {
     c.pages[i].phase = .Loading
     c.pages[i].deadline = std.sys.Clock.now() + LOAD_NS
     c.ask(mut chrome, i, .Navigate, "Page.navigate", "{\"url\":${std.json.encode("${c.base}${c.pages[i].route}")}}")?
@@ -376,6 +381,12 @@ priv fn Crawl.on_reply(mut c: Crawl, mut chrome: Chrome, move pending: Pending, 
         c.pages[i].ajax_reading -= 1
         return
     }
+    if pending.ask is .Setup {
+        // An older browser may not know a step, and loads the page all the same.
+        c.pages[i].setup_left -= 1
+        if c.pages[i].setup_left == 0 { c.navigate(mut chrome, i)? }
+        return
+    }
     let wrong = dig_str(reply, ["error", "message"])
     if !wrong.is_empty() {
         c.fail_page(mut chrome, i, wrong)?
@@ -400,7 +411,7 @@ priv fn Crawl.on_reply(mut c: Crawl, mut chrome: Chrome, move pending: Pending, 
         }
         .Script => c.on_script(mut chrome, i, reply)?
         .Shot => c.on_shot(mut chrome, i, reply)?
-        .Body { .. } => {}
+        .Setup | .Body { .. } => {}
     }
 }
 

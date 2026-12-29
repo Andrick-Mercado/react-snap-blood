@@ -44,6 +44,8 @@ pub struct Page {
     deadline: u64
     target: str = ""
     session: str = ""
+    /// Setup steps that Chrome has not answered yet.
+    setup_left: u64 = 0
     /// Whether Chrome confirmed the navigation. Events before that are about the blank page.
     navigated: bool = false
     /// The page's own document first, then its frames.
