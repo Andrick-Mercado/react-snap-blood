@@ -251,3 +251,12 @@ test "snap: pages that only have to load" {
         assert r.well && r.files.len() == run_example("many-pages", "{}")?.files.len()
     }
 }
+
+test "snap: frames of other sites and sandboxed frames do not hold a page up" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        for third in ["false", "true"] {
+            let r = run_example("frames", "{\"crawl\": false, \"skipThirdPartyRequests\": $third}")?
+            assert r.well && r.files == ["/index.html"]
+        }
+    }
+}

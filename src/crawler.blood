@@ -316,9 +316,12 @@ priv fn Crawl.on_event(mut c: Crawl, mut chrome: Chrome, i: u64, method: str, pa
     let route = c.pages[i].route.clone()
     match method {
         "Page.lifecycleEvent" => c.pages[i].lifecycle(dig_str(params, ["frameId"]), dig_str(params, ["loaderId"]), dig_str(params, ["name"]))
-        "Page.frameDetached" => if dig_str(params, ["reason"]) != "swap" { c.pages[i].remove_frame(dig_str(params, ["frameId"])) }
+        "Page.frameDetached" => c.pages[i].detach(dig_str(params, ["frameId"]), dig_str(params, ["reason"]) == "swap")
         "Page.javascriptDialogOpening" => { let _ = chrome.send(c.pages[i].session, "Page.handleJavaScriptDialog", "{\"accept\":false}")? }
-        "Network.requestWillBeSent" => c.pages[i].requests.insert(dig_str(params, ["requestId"]), dig_str(params, ["request", "url"]))
+        "Network.requestWillBeSent" => {
+            if dig_str(params, ["type"]) == "Document" { c.pages[i].frame_requests.insert(dig_str(params, ["frameId"]), dig_str(params, ["requestId"])) }
+            c.pages[i].requests.insert(dig_str(params, ["requestId"]), dig_str(params, ["request", "url"]))
+        }
         "Network.loadingFinished" | "Network.loadingFailed" => { let _ = c.pages[i].requests.remove(dig_str(params, ["requestId"])) }
         "Network.responseReceived" => c.on_response(i, params)
         "Fetch.requestPaused" => {
