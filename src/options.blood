@@ -32,6 +32,8 @@ pub struct Viewport {
 @derive(Eq, Show)
 pub struct Options {
     pub port: u16 = 45678
+    /// Whether the settings name the port, so that no other one will do.
+    pub port_chosen: bool = false
     pub source: str = "build"
     pub destination: str = "build"
     /// Pages that load or are read at once.
@@ -236,6 +238,7 @@ priv fn read_option(mut o: Options, key: str, v: std.json.Value, mut warnings: V
             let port = read_count(v, key)?
             if port == 0 || port > 65535 { fail wants(key, "between 1 and 65535") }
             o.port = port.to_u16()
+            o.port_chosen = true
         }
         "source" => o.source = read_str(v, key)?
         "destination" => if js_truthy(v) { o.destination = read_str(v, key)? }

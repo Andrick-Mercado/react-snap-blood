@@ -47,7 +47,7 @@ The part after `@` picks the version:
 
 | | |
 | --- | --- |
-| `@v0.2.1` | Exactly that release |
+| `@v0.2.2` | Exactly that release |
 | `@v0.2` | The newest 0.2 release, so fixes only |
 | `@v0` | The newest 0 release |
 | `@main`, or a commit | That code, built on each run, which takes about half a minute |
@@ -93,7 +93,7 @@ react-snap's names and defaults:
 | `concurrency` | `4` | Pages that load at a time. Set without `maxOpenPages`, it limits the open pages too |
 | `maxOpenPages` | `12` | Pages open at a time: one that only waits makes room for another if a processor is idle |
 | `waitUntil` | `networkidle0` | When a page counts as loaded, by Puppeteer's names: no requests for half a second, or `networkidle2`, `load`, `domcontentloaded` |
-| `port` | `45678` | Port of the built-in server |
+| `port` | `45678` | Port of the built-in server. When it is not set and 45678 is taken, any free port |
 | `externalServer` | `false` | Use a server you run on that port |
 | `publicPath` | path of `homepage` | Path the site is served under. `PUBLIC_URL` goes before `homepage` |
 | `waitFor` | `false` | After that, extra milliseconds to wait, or a CSS selector to wait for (30 seconds at most) |

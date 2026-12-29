@@ -260,3 +260,21 @@ test "snap: frames of other sites and sandboxed frames do not hold a page up" {
         }
     }
 }
+
+test "snap: a taken port gives way to a free one, unless the settings name it" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let tmp = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        copy_tree("tests/examples/one-page", "${tmp.path()}/build")?
+        let taken = http.listen_on(0x7f00_0001, 0)?
+        defer std.sys.Net.close_quiet(move taken)
+        let o = Options.default()
+        o.port = std.sys.Net.local_port(taken)?
+        o.browser_args = ["--no-sandbox"]
+        o.port_chosen = true
+        assert (try snap(tmp.path(), o)) is .Err(_)
+        std.sys.Fs.remove("${tmp.path()}/build/200.html")?
+        o.port_chosen = false
+        assert snap(tmp.path(), o)?
+    }
+}

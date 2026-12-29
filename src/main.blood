@@ -1,7 +1,7 @@
 /// The command line: prerenders the site that `package.json` in the current directory describes.
 namespace react_snap
 
-pub const VERSION: str = "0.2.1"
+pub const VERSION: str = "0.2.2"
 
 priv const HELP: str = "Prerenders a single-page app into static HTML with headless Chrome.
 
@@ -28,6 +28,17 @@ priv fn copy_page(from: str, to: str) needs { std.sys.Fs } fails { SnapError } {
     save_file(to, bytes) catch { std.sys.IoError { .. } => fail SnapError { message: "could not write $to" } }
 }
 
+/// Takes the port for the server. The default one can be in use by chance, because systems also give
+/// it to outgoing connections and hold it for a minute after them. Then any free port will do.
+priv fn listen(options: Options) -> std.os.Fd needs { std.sys.Net } fails { SnapError } {
+    http.listen_on(0x7f00_0001, options.port) catch {
+        std.sys.IoError { .. } => {
+            if options.port_chosen { fail SnapError { message: "port ${options.port} is taken. Set \"port\" to another one, or leave it out to use any free port" } }
+            http.listen_on(0x7f00_0001, 0) catch { std.sys.IoError { .. } => fail SnapError { message: "there is no free port for the server" } }
+        }
+    }
+}
+
 /// Prerenders the site below `root` as `options` asks. Answers whether every page went well.
 pub fn snap(root: str, options: Options) -> bool
     needs { std.sys.Process, std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Clock, std.sys.Net, std.sys.Poll, std.tasks.Tasks }
@@ -42,10 +53,11 @@ pub fn snap(root: str, options: Options) -> bool
     if !same && options.save_as is .Html { copy_page("$source/index.html", "$destination/200.html")? }
     if options.external_server { return crawl(options, source, destination) catch { e => fail SnapError { message: e.message } } }
 
-    let listener = http.listen_on(0x7f00_0001, options.port) catch {
-        std.sys.IoError { .. } => fail SnapError { message: "port ${options.port} is taken. Set \"port\" to another one" }
-    }
+    let listener = listen(options)?
     defer std.sys.Net.close_quiet(move listener)
+    let served = options.clone()
+    served.port = std.sys.Net.local_port(listener) catch { std.sys.IoError { .. } => options.port }
+    if served.port != options.port { say("⚠️  port ${options.port} is taken, so this run uses port ${served.port}") }
     let stop = std.sync.Atomic.new(false)
     let site = source.clone()
     let ended = scope {
@@ -55,7 +67,7 @@ pub fn snap(root: str, options: Options) -> bool
                 http.serve_on(listener, how, |_ms: u64| -> http.TickAction { if stop.load(.Acquire) { .Stop } else { .Continue } }) catch { _ => () }
             }
         }
-        let crawled = try crawl(options, source, destination)
+        let crawled = try crawl(served, source, destination)
         stop.store(true, .Release)
         std.tasks.Task.join_ok(move server)
         crawled
