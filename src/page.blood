@@ -52,6 +52,8 @@ pub struct Page {
     idle_since: u64 = 0
     /// Whether Chrome confirmed the navigation. Events before that are about the blank page.
     navigated: bool = false
+    /// The step in a document's life after which it counts as loaded.
+    quiet_name: str = "networkIdle"
     /// The page's own document first, then its frames.
     frames: Vec<PageFrame> = []
     /// Requests on their way, by number, to name them when the page never settles.
@@ -101,9 +103,10 @@ pub fn Page.lifecycle(mut p: Page, id: str, loader: str, name: str) {
         p.frames[i].loader = loader.clone()
         p.frames[i].quiet = false
         if i == 0 { p.loaded = false }
-    } else if name == "load" && i == 0 && p.navigated && p.frames[i].loader == loader {
-        p.loaded = true
-    } else if name == "networkIdle" && p.frames[i].loader == loader {
+        return
+    }
+    if name == "load" && i == 0 && p.navigated && p.frames[i].loader == loader { p.loaded = true }
+    if name == p.quiet_name && p.frames[i].loader == loader {
         p.frames[i].quiet = true
     }
 }
@@ -114,7 +117,7 @@ pub fn Page.remove_frame(mut p: Page, id: str) {
     }
 }
 
-/// Whether the page and all its frames have been quiet for half a second.
+/// Whether the page and all its frames are loaded: by default, quiet for half a second.
 pub fn Page.is_quiet(p: Page) -> bool {
     if !p.navigated { return false }
     for frame in p.frames {

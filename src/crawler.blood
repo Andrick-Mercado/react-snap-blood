@@ -116,7 +116,14 @@ priv fn Crawl.open_next(mut c: Crawl, mut chrome: Chrome) needs { std.sys.Proces
         c.done += 1
         return
     }
-    c.pages.push(Page.new(number, route, std.sys.Clock.now() + ANSWER_NS))
+    let page = Page.new(number, route, std.sys.Clock.now() + ANSWER_NS)
+    page.quiet_name = match c.options.wait_until {
+        .DomContentLoaded => "DOMContentLoaded"
+        .Load => "load"
+        .NetworkIdle2 => "networkAlmostIdle"
+        .NetworkIdle0 => "networkIdle"
+    }
+    c.pages.push(page)
     // A window of its own keeps the page visible, so its animation frames run.
     c.ask(mut chrome, c.pages.len() - 1, .Target, "Target.createTarget", "{\"url\":\"about:blank\",\"newWindow\":true}")?
 }
@@ -362,6 +369,11 @@ priv fn save_file(path: str, bytes: [u8]) needs { std.sys.Fs } fails { std.sys.I
 priv fn Crawl.on_script(mut c: Crawl, mut chrome: Chrome, i: u64, reply: std.json.Value)
     needs { std.sys.Process, std.sys.Fs, std.sys.Stdio, std.sys.Clock } fails { ChromeError } {
     let route = c.pages[i].route.clone()
+    // A thrown error can come with a value too, which is not the answer.
+    if dig(reply, ["result", "exceptionDetails"]) is .Some(_) {
+        c.fail_page(mut chrome, i, exception_text(dig(reply, ["result"]) ?? .Null))?
+        return
+    }
     let .Some(value) = dig(reply, ["result", "result", "value"]) else {
         let .Some(result) = dig(reply, ["result"]) else {
             c.fail_page(mut chrome, i, "the page went away before it was saved")?

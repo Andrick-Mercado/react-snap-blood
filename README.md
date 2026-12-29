@@ -21,14 +21,24 @@ GitHub's Ubuntu runners have Chrome, so one step is enough:
 - name: Prerender
   uses: Andrick-Mercado/react-snap-blood@v0
   with:
-    working-directory: prerender   # where the package.json with "reactSnap" is
+    source: dist
+    include: |
+      /
+      /about/
+    waitFor: "#content"
+    viewport: '{"width": 1440, "height": 900}'
 ```
+
+Every [setting](#settings) is an input of the action, by the same name. Lists have one item on each
+line, and `viewport`, `minifyHtml` and `puppeteer` are JSON. Settings can also stay in the
+`reactSnap` object of a `package.json`, as with react-snap. An input goes before the same setting
+there, and the file is not needed when the workflow has the settings.
 
 It takes the place of a step such as `run: npx --yes react-snap@1.23.0`.
 
 | Input | Default | |
 | --- | --- | --- |
-| `working-directory` | `.` | The directory of the `package.json` with the settings |
+| `working-directory` | `.` | The directory to run in, with the `package.json` if there is one |
 | `chrome-path` | | The Chrome to use, when it is not the installed one or `PUPPETEER_EXECUTABLE_PATH` |
 
 ### Versions
@@ -60,7 +70,8 @@ when a page fails or a script on a page throws.
 
 ## Settings
 
-Settings go in `package.json`, with react-snap's names and defaults:
+Settings go in the workflow, as [above](#use-it-in-github-actions), or in `package.json`, with
+react-snap's names and defaults:
 
 ```json
 {
@@ -79,11 +90,13 @@ Settings go in `package.json`, with react-snap's names and defaults:
 | `source`, `destination` | `build`, same as `source` | Where the site is, and where pages are saved |
 | `include` | `["/"]` | Pages to start from |
 | `crawl` | `true` | Follow links |
-| `concurrency` | `4` | Pages at a time. When it is not set, up to 12 are open while at most 4 load: a page that only waits makes room for another if a processor is idle |
+| `concurrency` | `4` | Pages that load at a time. Set without `maxOpenPages`, it limits the open pages too |
+| `maxOpenPages` | `12` | Pages open at a time: one that only waits makes room for another if a processor is idle |
+| `waitUntil` | `networkidle0` | When a page counts as loaded, by Puppeteer's names: no requests for half a second, or `networkidle2`, `load`, `domcontentloaded` |
 | `port` | `45678` | Port of the built-in server |
 | `externalServer` | `false` | Use a server you run on that port |
 | `publicPath` | path of `homepage` | Path the site is served under. `PUBLIC_URL` goes before `homepage` |
-| `waitFor` | `false` | Extra milliseconds to wait, or a CSS selector to wait for |
+| `waitFor` | `false` | After that, extra milliseconds to wait, or a CSS selector to wait for (30 seconds at most) |
 | `viewport` | 480 by 850 | `width`, `height`, `deviceScaleFactor`, `isMobile` |
 | `userAgent` | `ReactSnap` | |
 | `headless` | `true` | |
@@ -107,8 +120,32 @@ Settings go in `package.json`, with react-snap's names and defaults:
 
 `window.snapSaveState` works too, and `navigator.userAgent` is still `ReactSnap` while prerendering.
 
+## Make it faster
+
+Most of a run is waiting, so what a page waits for matters more than anything else:
+
+- **Use a selector for `waitFor`, not a time.** `waitFor: 6000` costs six seconds on every page. A
+  selector for the page's content ends as soon as it is there, and fails the run if it never comes.
+- **`waitUntil: load`, with a selector**, also skips the half second of quiet. Only do this when the
+  selector shows up last: whatever a page fetches after it, such as images that replace a
+  placeholder, can be missing. Compare the pages with those of a run without it.
+- **`maxOpenPages`** helps little above 12. Lower it if memory is short, or if pages with much work
+  of their own are saved too early.
+- `concurrency` above 4 gave nothing on four processors, and lost late content on pages with heavy
+  workers.
+
+On four processors, with the pages the default settings give unless noted:
+
+| | 40 generated pages | A Blazor site of 12 pages |
+| --- | --- | --- |
+| `waitFor: 6000` | | 18.0 s |
+| No `waitFor` | 6.4 s | 6.3 s |
+| `waitFor` with a selector | | 6.3 s |
+| The same and `waitUntil: load` | 3.0 s | 4.0 s, but one page kept a placeholder |
+
 ## Differences from react-snap 1.23
 
+- `maxOpenPages` and `waitUntil` are new.
 - It uses the current Chrome in its new headless mode, not the Chromium of an old Puppeteer.
 - `inlineCss` finds the used CSS itself, not with minimalcss. It corrects relative `url()`
   addresses, and leaves out the loadCSS polyfill, which current browsers do not need.

@@ -7,11 +7,82 @@ branding:
 
 inputs:
   working-directory:
-    description: The directory of the package.json with the "reactSnap" settings.
+    description: The directory to run in, with the package.json if there is one.
     default: .
   chrome-path:
     description: The Chrome to use. By default PUPPETEER_EXECUTABLE_PATH, or else the installed one.
     default: ""
+
+  # react-snap's settings, by their own names. One that is given goes before the same setting in
+  # package.json. tests/action-inputs.sh checks that none is missing.
+  source:
+    description: 'Where the site is. Default: build.'
+  destination:
+    description: 'Where pages are saved. Default: the source.'
+  include:
+    description: 'Pages to start from, one on each line. Default: /.'
+  crawl:
+    description: 'Follow links. Default: true.'
+  concurrency:
+    description: 'How many pages load at a time. Default: 4. Set without maxOpenPages, it limits the open pages too.'
+  maxOpenPages:
+    description: 'How many pages are open at a time, with those that only wait. Default: 12.'
+  waitUntil:
+    description: 'When a page counts as loaded: networkidle0 (default), networkidle2, load or domcontentloaded.'
+  waitFor:
+    description: 'Extra milliseconds to wait after that, or a CSS selector to wait for.'
+  port:
+    description: 'Port of the built-in server. Default: 45678.'
+  externalServer:
+    description: 'Use a server you run on that port. Default: false.'
+  publicPath:
+    description: 'Path the site is served under. Default: the path of homepage in package.json.'
+  viewport:
+    description: 'JSON such as {"width": 1440, "height": 900}, or false. Default: 480 by 850.'
+  userAgent:
+    description: 'Default: ReactSnap.'
+  headless:
+    description: 'Default: true.'
+  puppeteerArgs:
+    description: 'Arguments for Chrome, one on each line.'
+  puppeteerExecutablePath:
+    description: 'Chrome to use. Goes before chrome-path.'
+  puppeteerIgnoreHTTPSErrors:
+    description: 'Default: false.'
+  puppeteer:
+    description: 'JSON. {"cache": false} turns the browser''s cache off.'
+  saveAs:
+    description: 'html (default), png or jpeg.'
+  minifyHtml:
+    description: 'false, or JSON with html-minifier options. Default: on.'
+  minifyCss:
+    description: 'Default: true.'
+  inlineCss:
+    description: 'Inline the CSS that the page uses. Default: false.'
+  skipThirdPartyRequests:
+    description: 'Block requests to other sites. Default: false.'
+  preconnectThirdParty:
+    description: 'Add preconnect links for other sites. Default: true.'
+  preloadImages:
+    description: 'Add preload links for images. Default: false.'
+  cacheAjaxRequests:
+    description: 'Save JSON responses in window.snapStore. Default: false.'
+  http2PushManifest:
+    description: 'Write http2-push-manifest.json. Default: false.'
+  ignoreForPreload:
+    description: 'Files to leave out of that manifest, one on each line. Default: service-worker.js.'
+  fixWebpackChunksIssue:
+    description: 'CRA1, CRA2, Parcel or false. Default: detected.'
+  fixInsertRule:
+    description: 'Save CSS rules that scripts added. Default: true.'
+  removeBlobs:
+    description: 'Remove blob stylesheets. Default: true.'
+  removeStyleTags:
+    description: 'Default: false.'
+  removeScriptTags:
+    description: 'Default: false.'
+  asyncScriptTags:
+    description: 'Default: false.'
 
 runs:
   using: composite
@@ -27,6 +98,7 @@ runs:
       working-directory: ${{ inputs.working-directory }}
       env:
         CHROME_INPUT: ${{ inputs.chrome-path }}
+        REACT_SNAP_INPUTS: ${{ toJSON(inputs) }}
       run: |
         if [ -n "$CHROME_INPUT" ]; then export PUPPETEER_EXECUTABLE_PATH="$CHROME_INPUT"; fi
         "$RUNNER_TEMP/react-snap-blood/react-snap"
