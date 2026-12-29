@@ -1,7 +1,7 @@
 /// The command line: prerenders the site that `package.json` in the current directory describes.
 namespace react_snap
 
-pub const VERSION: str = "0.1.0"
+pub const VERSION: str = "0.1.1"
 
 priv const HELP: str = "Prerenders a single-page app into static HTML with headless Chrome.
 
@@ -49,7 +49,7 @@ pub fn snap(root: str, options: Options) -> bool
     let ended = scope {
         let server = fork {
             provide { SiteFiles(site.clone(), options.public_path.clone()) } {
-                let how = http.ServeOptions { tick_ms: .Some(50), drain_ms: 0 }
+                let how = http.ServeOptions { tick_ms: .Some(5), drain_ms: 0 }
                 http.serve_on(listener, how, |_ms: u64| -> http.TickAction { if stop.load(.Acquire) { .Stop } else { .Continue } }) catch { _ => () }
             }
         }

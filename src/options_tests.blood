@@ -5,7 +5,7 @@ priv fn read(json: str) -> Options fails { BadOptions } { read_settings(json, .N
 test "options: an empty package.json gives react-snap's defaults" {
     let o = read("{}")?
     assert o == Options.default()
-    assert o.port == 45678 && o.concurrency == 4 && o.source == "build" && o.destination == "build"
+    assert o.port == 45678 && o.concurrency == 4 && o.open_pages == 12 && o.source == "build" && o.destination == "build"
 }
 
 test "options: the portfolio's settings" {
@@ -51,4 +51,9 @@ test "options: what cannot work is refused with a reason" {
 test "options: unknown settings are named" {
     let s = read_settings(r#"{"reactSnap": {"sorce": "a", "minifyHtml": {"minifyJS": true}}}"#, .None)?
     assert s.warnings == ["unknown option sorce", "minifyHtml.minifyJS is not supported and has no effect"]
+}
+
+test "options: a concurrency limits the open pages too" {
+    let o = read(r#"{"reactSnap": {"concurrency": 1}}"#)?
+    assert o.concurrency == 1 && o.open_pages == 1
 }

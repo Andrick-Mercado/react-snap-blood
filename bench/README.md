@@ -34,18 +34,21 @@ How it measures:
   the report says which differ.
 - The original is started directly, without `npx`, which adds its own start-up time.
 
-## Result of 2026-12-29
+## Results of 2026-12-29
 
-[One run](https://github.com/Andrick-Mercado/react-snap-blood/actions/runs/52584629041) of the
-workflow, 5 timed runs each, medians:
+One run of the workflow for each version, 5 timed runs each, medians. The original was timed again
+beside each, on another runner:
 
-| Site | Original | Blood |
+| Site | [v0.1.0](https://github.com/Andrick-Mercado/react-snap-blood/actions/runs/52584629041) / original beside it | [Open more pages while others wait](https://github.com/Andrick-Mercado/react-snap-blood/actions/runs/52606216944) / original beside it |
 | --- | --- | --- |
-| `medium` | 12.87 s | 13.00 s |
-| `portfolio` | 32.84 s | 32.14 s |
-| `portfolio-nowait` | 8.55 s | 8.37 s |
-| Getting it onto a fresh runner (one run) | 11.9 s from npm | 0.4 s from a release, 12.7 s built from source |
+| `small` | not comparable: the versions saved different pages | 2.94 s / 3.80 s |
+| `medium` | 13.00 s / 12.87 s | 7.16 s / 13.06 s |
+| `portfolio` | 32.14 s / 32.84 s | 19.62 s / 33.67 s |
+| `portfolio-nowait` | 8.37 s / 8.55 s | 7.95 s / 9.87 s |
 
-Both spend nearly all their time waiting for Chrome and for `waitFor`, so the language makes
-little difference to a run. `small` is left out: in that run the versions saved different pages,
-which has been corrected since.
+Getting it onto a fresh runner took under a second from a release, 13 to 16 s built from source, and
+5 to 12 s from npm for the original (one try in each run).
+
+Nearly all the time goes to waiting for Chrome and for `waitFor`, so the gain comes from doing that
+for more pages at once. It costs memory: 1715 MB at most with Chrome on `portfolio`, against 812 MB
+for the original.

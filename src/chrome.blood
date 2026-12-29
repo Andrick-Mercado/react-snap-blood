@@ -21,9 +21,14 @@ pub struct Chrome {
     priv profile: str
 }
 
+/// Makes V8 store the machine code of WebAssembly modules early, so that the site's next page can
+/// load it instead of compiling again. By default it waits for two seconds without new code,
+/// which most pages do not live to see. `--js-flags` in the user's own arguments replaces this.
+priv const WASM_CACHE_ARG: str = "--js-flags=--wasm-caching-timeout-ms=100 --wasm-caching-threshold=100000 --wasm-caching-hard-threshold=300000"
+
 /// Chrome's switches for automation: no first-run pages, no background traffic, and no saving
 /// of effort on pages that are not in front.
-priv const CHROME_ARGS: [str; 26] = [
+priv const CHROME_ARGS: [str; 27] = [
     "--allow-pre-commit-input",
     "--disable-background-networking",
     "--disable-background-timer-throttling",
@@ -45,6 +50,7 @@ priv const CHROME_ARGS: [str; 26] = [
     "--enable-automation",
     "--force-color-profile=srgb",
     "--hide-scrollbars",
+    WASM_CACHE_ARG,
     "--metrics-recording-only",
     "--mute-audio",
     "--no-first-run",

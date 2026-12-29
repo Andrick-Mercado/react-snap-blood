@@ -79,7 +79,7 @@ Settings go in `package.json`, with react-snap's names and defaults:
 | `source`, `destination` | `build`, same as `source` | Where the site is, and where pages are saved |
 | `include` | `["/"]` | Pages to start from |
 | `crawl` | `true` | Follow links |
-| `concurrency` | `4` | Pages at a time |
+| `concurrency` | `4` | Pages at a time. When it is not set, up to 12 are open while at most 4 load: a page that only waits makes room for another if a processor is idle |
 | `port` | `45678` | Port of the built-in server |
 | `externalServer` | `false` | Use a server you run on that port |
 | `publicPath` | path of `homepage` | Path the site is served under. `PUBLIC_URL` goes before `homepage` |

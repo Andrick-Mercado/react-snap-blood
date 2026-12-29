@@ -6,6 +6,8 @@ namespace react_snap
 priv const LOAD_NS: u64 = 30_000_000_000
 priv const ANSWER_NS: u64 = 60_000_000_000
 priv const TICK_NS: u64 = 50_000_000
+/// How often to look at how busy Chrome is.
+priv const SAMPLE_NS: u64 = 100_000_000
 
 /// What a reply from Chrome answers.
 @derive(Eq)
@@ -34,6 +36,16 @@ priv struct Crawl {
     pending: Map<u64, Pending>
     manifest: Vec<(str, Vec<Push>)> = []
     failed: bool = false
+    /// How many processors there are, and how many Chrome keeps busy: what the last sample said,
+    /// and one for every page started on top since.
+    cores: f64
+    load: f64
+    /// Processor seconds each of Chrome's processes had used at `sampled`, by its number.
+    used: Map<u64, f64>
+    sampled: u64 = 0
+    sampled_before: u64 = 0
+    /// The number of the message that asks for the next sample, or 0.
+    sampling: u64 = 0
 }
 
 priv fn say(line: str) needs { std.sys.Stdio } {
@@ -107,6 +119,63 @@ priv fn Crawl.open_next(mut c: Crawl, mut chrome: Chrome) needs { std.sys.Proces
     c.pages.push(Page.new(number, route, std.sys.Clock.now() + ANSWER_NS))
     // A window of its own keeps the page visible, so its animation frames run.
     c.ask(mut chrome, c.pages.len() - 1, .Target, "Target.createTarget", "{\"url\":\"about:blank\",\"newWindow\":true}")?
+}
+
+/// Asks Chrome what its processes have used, once the last answer is [[SAMPLE_NS]] old.
+priv fn Crawl.sample(mut c: Crawl, mut chrome: Chrome) needs { std.sys.Process, std.sys.Clock } fails { ChromeError } {
+    if c.sampling != 0 || std.sys.Clock.now() < c.sampled + SAMPLE_NS { return }
+    c.sampling = chrome.send("", "SystemInfo.getProcessInfo", "{}")?
+}
+
+/// Works out from Chrome's answer how many processors it kept busy since the last one. A browser
+/// that cannot tell counts as busy.
+priv fn Crawl.on_sample(mut c: Crawl, reply: std.json.Value) needs { std.sys.Clock } {
+    let now = std.sys.Clock.now()
+    let seconds = 0.0
+    let used: Map<u64, f64> = Map.new()
+    c.load = c.cores
+    if dig(reply, ["result", "processInfo"]) is .Some(list) {
+        for i in 0..list.len() {
+            let .Some(p) = list.at_view(i) else { break }
+            let id = if dig(p, ["id"]) is .Some(v) { v.as_u64() ?? 0 } else { 0 }
+            let time = if dig(p, ["cpuTime"]) is .Some(v) { v.as_f64() ?? 0.0 } else { 0.0 }
+            seconds += time - (c.used.get(id) ?? 0.0)
+            used.insert(id, time)
+        }
+        // An average over a long gap says little about this moment.
+        if now - c.sampled < 4 * SAMPLE_NS { c.load = seconds * 1_000_000_000.0 / (now - c.sampled).to_f64() }
+    }
+    c.used = used
+    c.sampling = 0
+    c.sampled_before = c.sampled
+    c.sampled = now
+}
+
+/// Opens as many pages as the limits allow. A page that only waits makes room for another, up to
+/// `open_pages`, as long as a processor is idle: a page's timers and workers run while it waits,
+/// and must not fall behind because of the others.
+priv fn Crawl.fill(mut c: Crawl, mut chrome: Chrome) needs { std.sys.Process, std.sys.Fs, std.sys.Clock } fails { ChromeError } {
+    let limit = c.options.concurrency
+    let now = std.sys.Clock.now()
+    let busy: u64 = 0
+    for i in 0..c.pages.len() {
+        if !c.pages[i].only_waits() {
+            c.pages[i].idle_since = 0
+        } else if c.pages[i].idle_since == 0 { c.pages[i].idle_since = now }
+        // What a page computes shows in a sample that spans its wait, so until then it is busy.
+        if c.pages[i].idle_since == 0 || c.pages[i].idle_since > c.sampled_before { busy += 1 }
+    }
+    if c.options.open_pages > limit && !c.pages.is_empty() { c.sample(mut chrome)? }
+    while c.next < c.routes.len() && busy < limit && c.pages.len() < c.options.open_pages {
+        let more = c.pages.len() >= limit
+        if more && c.cores - (if c.load > busy.to_f64() { c.load } else { busy.to_f64() }) < 1.0 { return }
+        let before = c.pages.len()
+        c.open_next(mut chrome)?
+        if c.pages.len() > before {
+            busy += 1
+            if more { c.load += 1.0 }
+        }
+    }
 }
 
 priv fn is_site_file(route: str, source: str, public_path: str) -> bool needs { std.sys.Fs } {
@@ -425,14 +494,16 @@ priv fn late_text(page: Page) -> str {
 
 priv fn Crawl.run(mut c: Crawl, mut chrome: Chrome) needs { std.sys.Process, std.sys.Fs, std.sys.Stdio, std.sys.Clock } fails { ChromeError } {
     while true {
-        while !c.failed && c.next < c.routes.len() && c.pages.len() < c.options.concurrency { c.open_next(mut chrome)? }
+        if !c.failed { c.fill(mut chrome)? }
         if c.pages.is_empty() { return }
         if chrome.receive(TICK_NS)? is .Some(bytes) {
             let message = std.json.Value.parse_bytes(bytes) catch {
                 std.json.Bad { .. } => fail ChromeError { message: "Chrome sent a message that is not JSON" }
             }
             if message.get_view("id") is .Some(id) {
-                if c.pending.remove(id.as_u64() ?? 0) is .Some(pending) { c.on_reply(mut chrome, move pending, message)? }
+                if id.as_u64() is .Some(n) && n == c.sampling {
+                    c.on_sample(message)
+                } else if c.pending.remove(id.as_u64() ?? 0) is .Some(pending) { c.on_reply(mut chrome, move pending, message)? }
             } else if c.index_of_session(dig_str(message, ["sessionId"])) is .Some(i) {
                 if message.get_view("params") is .Some(params) { c.on_event(mut chrome, i, dig_str(message, ["method"]), params)? }
             }
@@ -452,13 +523,16 @@ priv fn Crawl.run(mut c: Crawl, mut chrome: Chrome) needs { std.sys.Process, std
 /// Crawls the site that is served at `http://localhost:<port>` and saves its pages under
 /// `destination`. Answers whether everything went well; problems are printed as they come up.
 pub fn crawl(options: Options, source: str, destination: str) -> bool
-    needs { std.sys.Process, std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Clock } fails { ChromeError } {
+    needs { std.sys.Process, std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Clock, std.tasks.Tasks } fails { ChromeError } {
     let c = Crawl {
         options: options.clone(),
         source: source.clone(),
         destination: destination.clone(),
         base: "http://localhost:${options.port}",
         pending: Map.new(),
+        cores: std.tasks.Tasks.width().to_f64(),
+        load: std.tasks.Tasks.width().to_f64(),
+        used: Map.new(),
     }
     for route in options.include {
         let slash = if route.starts_with("/") { "" } else { "/" }
