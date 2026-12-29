@@ -1,0 +1,100 @@
+/// The command line: prerenders the site that `package.json` in the current directory describes.
+namespace react_snap
+
+pub const VERSION: str = "0.1.0"
+
+priv const HELP: str = "Prerenders a single-page app into static HTML with headless Chrome.
+
+Usage: react-snap [--help] [--version]
+
+Run it in the directory of a package.json, after the build. Its settings are the \"reactSnap\"
+object in that file, with the same names and defaults as the original react-snap's.
+
+Environment:
+  PUPPETEER_EXECUTABLE_PATH  the Chrome to use, when it is not the installed one
+  PUBLIC_URL                 the path the site is served under; goes before \"homepage\"
+"
+
+/// Why a run did not start or did not end.
+@derive(Eq, Show)
+pub struct SnapError { pub message: str }
+
+priv fn copy_page(from: str, to: str) needs { std.sys.Fs } fails { SnapError } {
+    let bytes = std.sys.Fs.read(from) catch {
+        std.sys.IoError { .. } => fail SnapError { message: "could not read $from. Build the site first, or set \"source\"" }
+    }
+    save_file(to, bytes) catch { std.sys.IoError { .. } => fail SnapError { message: "could not write $to" } }
+}
+
+/// Prerenders the site below `root` as `options` asks. Answers whether every page went well.
+pub fn snap(root: str, options: Options) -> bool
+    needs { std.sys.Process, std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Clock, std.sys.Net, std.sys.Poll, std.tasks.Tasks }
+    fails { SnapError } {
+    let source = std.path.normalize(std.path.join(root, options.source))
+    let destination = std.path.normalize(std.path.join(root, options.destination))
+    let same = source == destination
+    if same && options.save_as is .Html && (std.sys.Fs.exists("$source/200.html") ?? false) {
+        fail SnapError { message: "200.html is present in the sourceDir ($source). You can not run react-snap twice - this will break the build" }
+    }
+    copy_page("$source/index.html", "$source/200.html")?
+    if !same && options.save_as is .Html { copy_page("$source/index.html", "$destination/200.html")? }
+    if options.external_server { return crawl(options, source, destination) catch { e => fail SnapError { message: e.message } } }
+
+    let listener = http.listen_on(0x7f00_0001, options.port) catch {
+        std.sys.IoError { .. } => fail SnapError { message: "port ${options.port} is taken. Set \"port\" to another one" }
+    }
+    defer std.sys.Net.close_quiet(move listener)
+    let stop = std.sync.Atomic.new(false)
+    let site = source.clone()
+    let ended = scope {
+        let server = fork {
+            provide { SiteFiles(site.clone(), options.public_path.clone()) } {
+                let how = http.ServeOptions { tick_ms: .Some(50), drain_ms: 0 }
+                http.serve_on(listener, how, |_ms: u64| -> http.TickAction { if stop.load(.Acquire) { .Stop } else { .Continue } }) catch { _ => () }
+            }
+        }
+        let crawled = try crawl(options, source, destination)
+        stop.store(true, .Release)
+        std.tasks.Task.join_ok(move server)
+        crawled
+    }
+    match ended {
+        .Ok(well) => well
+        .Err(e) => fail SnapError { message: e.message.clone() }
+    }
+}
+
+priv fn run_here() -> bool
+    needs { std.sys.Process, std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Clock, std.sys.Net, std.sys.Poll, std.tasks.Tasks }
+    fails { SnapError } {
+    let root = std.sys.Fs.resolve(".") catch { std.sys.IoError { .. } => fail SnapError { message: "the current directory is gone" } }
+    let text = std.sys.Fs.read_text("$root/package.json") catch { _ => fail SnapError { message: "there is no readable package.json in $root" } }
+    let settings = read_settings(text, std.sys.Env.var("PUBLIC_URL")) catch { e => fail SnapError { message: e.message } }
+    for warning in settings.warnings { say("⚠️  $warning") }
+    snap(root, settings.options)?
+}
+
+pub fn main() -> u8 needs { std.sys.Process, std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Clock, std.sys.Net, std.sys.Poll } {
+    match std.sys.Env.arg(0) ?? "" {
+        "" => {}
+        "--help" | "-h" => {
+            say(HELP.trim())
+            return 0
+        }
+        "--version" | "-V" => {
+            say("react-snap-blood $VERSION")
+            return 0
+        }
+        other => {
+            std.sys.Stdio.eprintln("react-snap: unknown argument $other. Its settings are in package.json; see --help")
+            return 2
+        }
+    }
+    let well = provide { std.tasks.PoolTasks } { run_here()? } catch {
+        e => {
+            say("🔥  ${e.message}")
+            false
+        }
+    }
+    if well { 0 } else { 1 }
+}

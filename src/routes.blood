@@ -1,0 +1,101 @@
+/// The rules that turn addresses into routes and routes into files.
+namespace react_snap
+
+/// The route of `url` if this run should crawl it: its path, when it is on the site at `base`.
+pub fn crawl_route(url: str, base: str) -> Option<str> {
+    if !url.starts_with(base) { return .None }
+    let end = base.len()
+    while end < url.len() && url.byte(end) != '?' && url.byte(end) != '#' { end += 1 }
+    let route = url[base.len()..end]
+    if route.is_empty() { return .Some("/") }
+    // `http://localhost:456789` starts with `http://localhost:45678`.
+    if route.starts_with("/") { .Some(route.clone()) } else { .None }
+}
+
+/// Where the page at `route` is saved, relative to the output directory and without an
+/// extension of its own. `/a` and `/a/` become `/a/index`, and `/b.html` becomes `/b`.
+/// `.None` for an address that points outside the directory.
+pub fn saved_name(route: str, public_path: str) -> Option<str> {
+    let encoded = below_public_path(route, public_path) ?? route.clone()
+    let path = ""
+    // Servers look files up by the decoded name.
+    std.enc.push_percent_decode_lossy(mut path, encoded)
+    if path.contains("\0") || path.contains("\\") { return .None }
+    for part in path.split("/") {
+        if part == ".." { return .None }
+    }
+    if path.ends_with(".html") { return .Some(path[0..path.len() - 5].clone()) }
+    if path.ends_with("/") { .Some("${path}index") } else { .Some("$path/index") }
+}
+
+/// Where the picture of the page at `route` is saved, in the same terms: `/a/` becomes `/a`.
+pub fn picture_name(route: str, public_path: str) -> Option<str> {
+    let .Some(name) = saved_name(route, public_path) else { return .None }
+    if name == "/index" || route.ends_with(".html") { return .Some(name) }
+    .Some(name[0..name.len() - "/index".len()].clone())
+}
+
+/// Whether `route` names a file that is not a page, by its extension.
+pub fn names_other_file(route: str) -> bool {
+    let path = if route.ends_with("/") { route[0..route.len() - 1] } else { route }
+    let name = path[(std.text.rfind(path, "/") catch { NotFound {} => return false }) + 1..path.len()]
+    let dot = std.text.rfind(name, ".") ?? 0
+    dot > 0 && name[dot..name.len()] != ".html"
+}
+
+/// `path` without the slash at its end, for comparing addresses.
+pub fn plain_path(path: str) -> str {
+    if path.len() > 1 && path.ends_with("/") { path[0..path.len() - 1].clone() } else { path.clone() }
+}
+
+/// `https://fonts.googleapis.com` for any address on that site; `.None` for `data:` and the like.
+pub fn origin_of(url: str) -> Option<str> {
+    if !url.starts_with("http://") && !url.starts_with("https://") { return .None }
+    let from = (url.find("://") ?? 0) + 3
+    let end = from
+    while end < url.len() && url.byte(end) != '/' && url.byte(end) != '?' && url.byte(end) != '#' { end += 1 }
+    .Some(url[0..end].clone())
+}
+
+test "routes: only this site is crawled" {
+    let base = "http://localhost:45678"
+    assert crawl_route("http://localhost:45678/a?b#c", base) == .Some("/a")
+    assert crawl_route("http://localhost:45678/3#test", base) == .Some("/3")
+    assert crawl_route("http://localhost:45678", base) == .Some("/")
+    assert crawl_route("http://localhost:456789/a", base) == .None
+    assert crawl_route("http://localhost/a", base) == .None
+    assert crawl_route("https://example.com/", base) == .None
+    assert crawl_route("mailto:a@b.c", base) == .None
+}
+
+test "routes: every page gets its own file" {
+    assert saved_name("/", "") == .Some("/index")
+    assert saved_name("/a", "") == .Some("/a/index")
+    assert saved_name("/a/", "") == .Some("/a/index")
+    assert saved_name("/404.html", "") == .Some("/404")
+    assert saved_name("/app/a", "/app") == .Some("/a/index")
+    assert saved_name("/app", "/app") == .Some("/index")
+    assert saved_name("/caf%C3%A9/", "") == .Some("/café/index")
+}
+
+test "routes: pictures" {
+    assert picture_name("/", "") == .Some("/index")
+    assert picture_name("/a/", "") == .Some("/a")
+    assert picture_name("/404.html", "") == .Some("/404")
+}
+
+test "routes: no page is saved outside the output" {
+    assert saved_name("/%2e%2e%2fa", "") == .None
+    assert saved_name("/a/../../b", "") == .None
+    assert saved_name("/a%00", "") == .None
+}
+
+test "routes: files that are not pages" {
+    assert names_other_file("/a.pdf") && names_other_file("/a/b.png")
+    assert !names_other_file("/a.html") && !names_other_file("/a.b/c") && !names_other_file("/") && !names_other_file("/a/")
+}
+
+test "routes: origins" {
+    assert origin_of("https://fonts.googleapis.com/css?a") == .Some("https://fonts.googleapis.com")
+    assert origin_of("data:text/css,a") == .None
+}

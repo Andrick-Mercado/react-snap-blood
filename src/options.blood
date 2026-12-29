@@ -1,0 +1,325 @@
+/// The settings of a run, read from `package.json` the way react-snap reads them.
+namespace react_snap
+
+/// The output of one crawled page.
+@derive(Copy, Eq, Show)
+pub enum SaveAs { Html, Png, Jpeg }
+
+/// Which bundler's extra `<script>` tags to turn into preload links.
+@derive(Copy, Eq, Show)
+pub enum ChunksFix { Off, Cra1, Cra2, Parcel }
+
+@derive(Eq, Show)
+pub enum WaitFor {
+    Nothing
+    Millis { ms: u64 }
+    Selector { css: str }
+}
+
+@derive(Copy, Eq, Show)
+pub struct Viewport {
+    pub width: u64 = 480
+    pub height: u64 = 850
+    pub scale: f64 = 1.0
+    pub mobile: bool = false
+}
+
+/// The defaults are react-snap 1.23's.
+@derive(Eq, Show)
+pub struct Options {
+    pub port: u16 = 45678
+    pub source: str = "build"
+    pub destination: str = "build"
+    pub concurrency: u64 = 4
+    pub include: Vec<str>
+    pub user_agent: str = "ReactSnap"
+    pub headless: bool = true
+    pub browser_args: Vec<str> = []
+    pub browser_path: Option<str> = .None
+    pub ignore_https_errors: bool = false
+    pub browser_cache: bool = true
+    /// Without the slash at the end, so `""` is the root.
+    pub public_path: str = ""
+    pub minify_html: Option<MinifyHtml>
+    pub viewport: Option<Viewport> = .Some(Viewport {})
+    pub chunks_fix: ChunksFix = .Off
+    pub remove_blobs: bool = true
+    pub fix_insert_rule: bool = true
+    pub skip_third_party: bool = false
+    pub cache_ajax: bool = false
+    pub http2_push_manifest: bool = false
+    pub ignore_for_preload: Vec<str>
+    pub preconnect_third_party: bool = true
+    pub inline_css: bool = false
+    pub save_as: SaveAs = .Html
+    pub crawl: bool = true
+    pub wait_for: WaitFor = .Nothing
+    pub external_server: bool = false
+    pub remove_style_tags: bool = false
+    pub preload_images: bool = false
+    pub async_script_tags: bool = false
+    pub remove_script_tags: bool = false
+}
+
+pub fn Options.default() -> Options {
+    Options {
+        include: ["/"],
+        minify_html: .Some(MinifyHtml {
+            collapse_boolean_attributes: true,
+            collapse_whitespace: true,
+            decode_entities: true,
+            sort_attributes: true,
+            minify_css: true,
+        }),
+        ignore_for_preload: ["service-worker.js"],
+    }
+}
+
+/// Why the settings cannot be used.
+@derive(Eq, Show)
+pub struct BadOptions { pub message: str }
+
+/// What `package.json` asks for, and what the reader should tell the user about it.
+pub struct Settings {
+    pub options: Options
+    pub warnings: Vec<str>
+}
+
+priv fn js_truthy(v: std.json.Value) -> bool {
+    match v {
+        .Null => false
+        .Bool(value) => value
+        .Number(_) => (v.as_f64() ?? 0.0) != 0.0
+        .Str(value) => !value.is_empty()
+        _ => true
+    }
+}
+
+priv fn wants(key: str, what: str) -> BadOptions { BadOptions { message: "$key should be $what" } }
+
+priv fn read_str(v: std.json.Value, key: str) -> str fails { BadOptions } {
+    v.as_str() ?? fail wants(key, "a string")
+}
+
+priv fn read_count(v: std.json.Value, key: str) -> u64 fails { BadOptions } {
+    v.as_u64() ?? fail wants(key, "a whole number")
+}
+
+priv fn read_strs(v: std.json.Value, key: str) -> Vec<str> fails { BadOptions } {
+    if !v.is_array() { fail wants(key, "an array of strings") }
+    let out: Vec<str> = []
+    for i in 0..v.len() {
+        let .Some(item) = v.at_view(i) else { break }
+        out.push(item.as_str() ?? fail wants(key, "an array of strings"))
+    }
+    out
+}
+
+priv fn read_minify_html(v: std.json.Value, mut warnings: Vec<str>) -> Option<MinifyHtml> {
+    if !js_truthy(v) { return .None }
+    let m = MinifyHtml { minify_css: true }
+    if v is .Object { keys, .. } {
+        for i in 0..keys.len() {
+            let key = keys.get(i).clone()
+            let .Some(value) = v.get_view(key) else { continue }
+            let on = js_truthy(value)
+            match key {
+                "collapseWhitespace" => m.collapse_whitespace = on
+                "conservativeCollapse" => m.conservative_collapse = on
+                "collapseInlineTagWhitespace" => m.collapse_inline_tag_whitespace = on
+                "collapseBooleanAttributes" => m.collapse_boolean_attributes = on
+                "decodeEntities" => m.decode_entities = on
+                "removeAttributeQuotes" => m.remove_attribute_quotes = on
+                "removeComments" => m.remove_comments = on
+                "removeEmptyAttributes" => m.remove_empty_attributes = on
+                "removeRedundantAttributes" => m.remove_redundant_attributes = on
+                "removeScriptTypeAttributes" => m.remove_script_type_attributes = on
+                "removeStyleLinkTypeAttributes" => m.remove_style_link_type_attributes = on
+                "sortAttributes" => m.sort_attributes = on
+                "sortClassName" => m.sort_class_name = on
+                "useShortDoctype" => m.use_short_doctype = on
+                "minifyCSS" => m.minify_css = on
+                // A browser's own output already has these properties.
+                "keepClosingSlash" | "caseSensitive" | "html5" | "includeAutoGeneratedTags" => {}
+                _ => if on { warnings.push("minifyHtml.$key is not supported and has no effect") }
+            }
+        }
+    }
+    .Some(m)
+}
+
+priv fn read_viewport(v: std.json.Value) -> Option<Viewport> fails { BadOptions } {
+    if !js_truthy(v) { return .None }
+    let view = Viewport {}
+    if v.get_view("width") is .Some(w) { view.width = read_count(w, "viewport.width")? }
+    if v.get_view("height") is .Some(h) { view.height = read_count(h, "viewport.height")? }
+    if v.get_view("deviceScaleFactor") is .Some(s) { view.scale = s.as_f64() ?? 1.0 }
+    if v.get_view("isMobile") is .Some(m) { view.mobile = js_truthy(m) }
+    .Some(view)
+}
+
+priv fn read_wait_for(v: std.json.Value) -> WaitFor fails { BadOptions } {
+    if !js_truthy(v) { return .Nothing }
+    if v.as_str() is .Some(css) { return .Selector(css) }
+    .Millis(v.as_u64() ?? fail wants("waitFor", "milliseconds or a CSS selector"))
+}
+
+priv fn read_chunks_fix(v: std.json.Value) -> ChunksFix fails { BadOptions } {
+    if !js_truthy(v) { return .Off }
+    if v is .Bool(_) { return .Cra1 }
+    match v.as_str() ?? "" {
+        "CRA1" => .Cra1
+        "CRA2" => .Cra2
+        "Parcel" => .Parcel
+        _ => fail wants("fixWebpackChunksIssue", "CRA1, CRA2, Parcel or false")
+    }
+}
+
+/// `path` with one slash in front and none at the end; the root is empty.
+priv fn clean_public_path(path: str) -> str {
+    let p = if path.starts_with("/") { path.clone() } else { "/$path" }
+    if p.ends_with("/") { p[0..p.len() - 1].clone() } else { p }
+}
+
+/// The path of a `homepage` or `PUBLIC_URL`, which may be a whole URL.
+pub fn homepage_path(homepage: str) -> str {
+    let home = homepage.trim()
+    // Create React App writes "." for a build that works in any folder.
+    if home == "" || home == "." || home == "./" { return "/" }
+    let from = home.find("://") ?? home.len()
+    if from == home.len() { return home }
+    let path = home.find_from("/", from + 3) ?? home.len()
+    if path == home.len() { "/" } else { home[path..home.len()].clone() }
+}
+
+/// The major version in a dependency range such as `^2.1.0`.
+priv fn major_version(range: str) -> u64 {
+    let i: u64 = 0
+    while i < range.len() && !std.text.is_ascii_digit(range.byte(i)) { i += 1 }
+    let end = i
+    while end < range.len() && std.text.is_ascii_digit(range.byte(end)) { end += 1 }
+    std.num.parse_u64(range[i..end]) ?? 0
+}
+
+priv fn dependency(package: std.json.Value, name: str) -> Option<str> {
+    for list in ["devDependencies", "dependencies"] {
+        if package.get_view(list) is .Some(deps) {
+            if deps.get_view(name) is .Some(v) { return v.as_str() }
+        }
+    }
+    .None
+}
+
+priv fn detect_chunks_fix(package: std.json.Value) -> ChunksFix {
+    if dependency(package, "react-scripts") is .Some(range) {
+        match major_version(range) {
+            1 => return .Cra1
+            2 => return .Cra2
+            _ => {}
+        }
+    }
+    if dependency(package, "parcel-bundler") is .Some(_) { .Parcel } else { .Off }
+}
+
+priv fn read_option(mut o: Options, key: str, v: std.json.Value, mut warnings: Vec<str>) fails { BadOptions } {
+    match key {
+        "port" => {
+            let port = read_count(v, key)?
+            if port == 0 || port > 65535 { fail wants(key, "between 1 and 65535") }
+            o.port = port.to_u16()
+        }
+        "source" => o.source = read_str(v, key)?
+        "destination" => if js_truthy(v) { o.destination = read_str(v, key)? }
+        "concurrency" => {
+            o.concurrency = read_count(v, key)?
+            if o.concurrency == 0 { fail wants(key, "at least 1") }
+        }
+        "include" => o.include = read_strs(v, key)?
+        "userAgent" => o.user_agent = read_str(v, key)?
+        "headless" => o.headless = js_truthy(v)
+        "puppeteerArgs" => o.browser_args = read_strs(v, key)?
+        "puppeteerExecutablePath" => o.browser_path = if js_truthy(v) { .Some(read_str(v, key)?) } else { .None }
+        "puppeteerIgnoreHTTPSErrors" => o.ignore_https_errors = js_truthy(v)
+        "puppeteer" => if v.get_view("cache") is .Some(cache) { o.browser_cache = js_truthy(cache) }
+        "publicPath" => o.public_path = clean_public_path(read_str(v, key)?)
+        "minifyHtml" => o.minify_html = read_minify_html(v, mut warnings)
+        "minifyOptions" => {
+            warnings.push("minifyOptions option renamed to minifyHtml")
+            o.minify_html = read_minify_html(v, mut warnings)
+        }
+        // Applied after `minifyHtml`, which it is part of.
+        "minifyCss" => {}
+        "viewport" => o.viewport = read_viewport(v)?
+        "sourceMaps" => {}
+        "fixWebpackChunksIssue" => o.chunks_fix = read_chunks_fix(v)?
+        "removeBlobs" => o.remove_blobs = js_truthy(v)
+        "fixInsertRule" => o.fix_insert_rule = js_truthy(v)
+        "skipThirdPartyRequests" => o.skip_third_party = js_truthy(v)
+        "cacheAjaxRequests" => o.cache_ajax = js_truthy(v)
+        "http2PushManifest" => o.http2_push_manifest = js_truthy(v)
+        "ignoreForPreload" => o.ignore_for_preload = read_strs(v, key)?
+        "preconnectThirdParty" => o.preconnect_third_party = js_truthy(v)
+        "inlineCss" => o.inline_css = js_truthy(v)
+        "saveAs" => o.save_as = match v.as_str() ?? "" {
+            "html" => .Html
+            "png" => .Png
+            "jpeg" => .Jpeg
+            _ => fail BadOptions { message: "saveAs supported values are html, png, and jpeg" }
+        }
+        "crawl" => o.crawl = js_truthy(v)
+        "waitFor" => o.wait_for = read_wait_for(v)?
+        "externalServer" => o.external_server = js_truthy(v)
+        "removeStyleTags" => o.remove_style_tags = js_truthy(v)
+        "preloadImages" => o.preload_images = js_truthy(v)
+        "asyncScriptTags" => o.async_script_tags = js_truthy(v)
+        "asyncJs" => {
+            warnings.push("asyncJs option renamed to asyncScriptTags")
+            o.async_script_tags = js_truthy(v)
+        }
+        "removeScriptTags" => o.remove_script_tags = js_truthy(v)
+        "preloadResources" => if js_truthy(v) {
+            fail BadOptions { message: "preloadResources option deprecated. Use preloadImages or cacheAjaxRequests" }
+        }
+        _ => warnings.push("unknown option $key")
+    }
+}
+
+/// Reads the `reactSnap` settings of a `package.json`. `public_url` is the `PUBLIC_URL`
+/// environment variable, which goes before `homepage`.
+pub fn read_settings(package_json: str, public_url: Option<str>) -> Settings fails { BadOptions } {
+    let package = std.json.Value.parse(package_json) catch {
+        std.json.Bad { .. } => fail BadOptions { message: "package.json is not valid JSON" }
+    }
+    let warnings: Vec<str> = []
+    let o = Options.default()
+    o.chunks_fix = detect_chunks_fix(package)
+    let homepage = if package.get_view("homepage") is .Some(h) { h.as_str() ?? "" } else { "" }
+    let home = match public_url {
+        .Some(url) if !url.is_empty() => url.clone()
+        _ => homepage
+    }
+    o.public_path = clean_public_path(homepage_path(home))
+    let destination = false
+    if package.get_view("reactSnap") is .Some(snap) {
+        if snap is .Object { keys, .. } {
+            for i in 0..keys.len() {
+                let key = keys.get(i).clone()
+                let .Some(value) = snap.get_view(key) else { continue }
+                if key == "destination" && js_truthy(value) { destination = true }
+                read_option(mut o, key, value, mut warnings)?
+            }
+        } else {
+            fail wants("reactSnap", "an object")
+        }
+        if snap.get_view("minifyCss") is .Some(css) {
+            if !js_truthy(css) && o.minify_html is .Some(m) {
+                let plain = m.clone()
+                plain.minify_css = false
+                o.minify_html = .Some(plain)
+            }
+        }
+    }
+    if !destination { o.destination = o.source.clone() }
+    if o.include.is_empty() { fail BadOptions { message: "include option should be an non-empty array" } }
+    Settings { options: o, warnings }
+}

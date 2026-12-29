@@ -1,0 +1,152 @@
+/// Starts Chrome and speaks the DevTools protocol with it.
+///
+/// Chrome is started with `--remote-debugging-pipe`, so the messages go through two pipes that
+/// only this process and Chrome hold, each message ending in a zero byte. That needs no open
+/// port and no WebSocket, and Chrome quits by itself when this process is gone.
+namespace react_snap
+
+/// Why the browser could not be used.
+@derive(Eq, Show)
+pub struct ChromeError { pub message: str }
+
+pub struct Chrome {
+    priv child: std.sys.PipeChild
+    /// Bytes received and not yet handed out, from `start` on.
+    priv rx: std.bytes.Bytes
+    priv start: u64 = 0
+    /// How far `rx` was searched for the end of a message.
+    priv seen: u64 = 0
+    priv next_id: u64 = 1
+    /// The profile directory, which goes away with the browser.
+    priv profile: str
+}
+
+/// Chrome's switches for automation: no first-run pages, no background traffic, and no saving
+/// of effort on pages that are not in front.
+priv const CHROME_ARGS: [str; 26] = [
+    "--allow-pre-commit-input",
+    "--disable-background-networking",
+    "--disable-background-timer-throttling",
+    "--disable-backgrounding-occluded-windows",
+    "--disable-breakpad",
+    "--disable-client-side-phishing-detection",
+    "--disable-component-extensions-with-background-pages",
+    "--disable-component-update",
+    "--disable-default-apps",
+    "--disable-dev-shm-usage",
+    "--disable-extensions",
+    "--disable-features=Translate,AcceptCHFrame,MediaRouter,OptimizationHints,IsolateOrigins,site-per-process",
+    "--disable-hang-monitor",
+    "--disable-ipc-flooding-protection",
+    "--disable-popup-blocking",
+    "--disable-prompt-on-repost",
+    "--disable-renderer-backgrounding",
+    "--disable-sync",
+    "--enable-automation",
+    "--force-color-profile=srgb",
+    "--hide-scrollbars",
+    "--metrics-recording-only",
+    "--mute-audio",
+    "--no-first-run",
+    "--password-store=basic",
+    "--use-mock-keychain",
+]
+
+priv const CHROME_NAMES: [str; 5] = ["google-chrome-stable", "google-chrome", "chromium", "chromium-browser", "chrome"]
+
+priv const CHROME_MAC: str = "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"
+
+/// The browser to start: the one in the settings, then the one in the environment, then the
+/// first that is installed.
+pub fn find_chrome(chosen: Option<str>) -> str needs { std.sys.Env, std.sys.Fs } fails { ChromeError } {
+    if chosen is .Some(path) { return path.clone() }
+    for name in ["PUPPETEER_EXECUTABLE_PATH", "CHROME_PATH", "CHROME_BIN"] {
+        if std.sys.Env.var_non_empty(name) is .Some(path) { return path }
+    }
+    for name in CHROME_NAMES {
+        if std.sys.which(name, .BinaryOnly) is .Some(path) { return path }
+    }
+    if (std.sys.Fs.exists(CHROME_MAC)) ?? false { return CHROME_MAC }
+    fail ChromeError { message: "Chrome was not found. Install it, or set PUPPETEER_EXECUTABLE_PATH to its path" }
+}
+
+priv fn chrome_io(e: std.sys.IoError) -> ChromeError { ChromeError { message: "lost the connection to Chrome (${e.path})" } }
+
+/// Starts the browser at `path` with an empty profile of its own.
+pub fn Chrome.launch(path: str, options: Options) -> Chrome needs { std.sys.Process, std.sys.Fs, std.sys.Env, std.sys.Clock } fails { ChromeError } {
+    let tmp = std.sys.Env.var_non_empty("TMPDIR") ?? "/tmp"
+    let profile = std.path.join(tmp, "react-snap-${std.sys.Clock.wall().ns}")
+    std.sys.Fs.create_dir_mode(profile, 448) catch {
+        std.sys.IoError { .. } => fail ChromeError { message: "could not create the directory $profile" }
+    }
+    let cmd = std.sys.command("/bin/sh")
+    // Chrome reads messages from descriptor 3 and writes them to 4. The shell moves the pipes
+    // there and then becomes Chrome.
+    cmd.args = ["-c", "exec 3<&0 4>&1 </dev/null >/dev/null; exec \"$$0\" \"$$@\"", path.clone()]
+    for arg in CHROME_ARGS { cmd.args.push(arg.clone()) }
+    if options.headless { cmd.args.push("--headless=new") }
+    for arg in options.browser_args { cmd.args.push(arg.clone()) }
+    cmd.args.push("--user-data-dir=$profile")
+    cmd.args.push("--remote-debugging-pipe")
+    cmd.args.push("about:blank")
+    cmd.stderr = .File { path: std.path.join(profile, "stderr.log") }
+    let child = std.sys.spawn_stdin(cmd) catch {
+        std.sys.IoError { .. } => fail ChromeError { message: "could not start $path" }
+    }
+    Chrome { child, rx: std.bytes.Bytes.new(), profile }
+}
+
+/// Sends a command and answers its number, which comes back in the reply. An empty `session`
+/// addresses the browser instead of a page. `params` is JSON.
+pub fn Chrome.send(mut c: Chrome, session: str, method: str, params: str) -> u64 needs { std.sys.Process } fails { ChromeError } {
+    let id = c.next_id
+    c.next_id += 1
+    let tx = std.bytes.Bytes.with_capacity(params.len() + 128)
+    tx.push_str("{\"id\":$id,\"method\":\"$method\",\"params\":$params")
+    if !session.is_empty() { tx.push_str(",\"sessionId\":\"$session\"") }
+    tx.push_byte('}')
+    tx.push_byte(0)
+    c.child.write_all(tx) catch { e => fail chrome_io(e) }
+    id
+}
+
+/// The next message, or `.None` when none came in `wait_ns`.
+pub fn Chrome.receive(mut c: Chrome, wait_ns: u64) -> Option<std.bytes.Bytes> needs { std.sys.Process, std.sys.Fs } fails { ChromeError } {
+    while true {
+        let end = std.bytes.find_byte(c.rx, c.seen, c.rx.len(), 0)
+        if end < c.rx.len() {
+            let message = std.bytes.Bytes.with_capacity(end - c.start)
+            message.push_bytes(c.rx.view_of()[c.start..end])
+            c.start = end + 1
+            c.seen = c.start
+            if c.start == c.rx.len() {
+                c.rx.clear()
+                c.start = 0
+                c.seen = 0
+            }
+            return .Some(message)
+        }
+        c.seen = c.rx.len()
+        let got = c.child.read_within(mut c.rx, wait_ns) catch {
+            e => if e.kind is .TimedOut { return .None } else { fail chrome_io(e) }
+        }
+        if got == 0 { fail ChromeError { message: "Chrome stopped. ${chrome_last_words(c.profile)}" } }
+    }
+    .None
+}
+
+/// The end of what Chrome printed, which says why it did not start.
+priv fn chrome_last_words(profile: str) -> str needs { std.sys.Fs } {
+    let log = std.sys.Fs.read(std.path.join(profile, "stderr.log")) ?? []
+    let text = std.text.from_utf8_lossy(log)
+    let lines = text.trim().lines()
+    let out = ""
+    for i in (if lines.len() > 5 { lines.len() - 5 } else { 0 })..lines.len() { out.push("\n  ${lines[i]}") }
+    out
+}
+
+pub fn Chrome.close(move c: Chrome) needs { std.sys.Process, std.sys.Fs } {
+    let profile = c.profile.clone()
+    std.sys.PipeChild.abort(move c.child)
+    std.sys.Fs.remove_tree(profile) ?? ()
+}

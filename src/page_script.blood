@@ -1,0 +1,198 @@
+/// The JavaScript that runs inside a crawled page. Everything outside the browser is Blood, but
+/// a page's own DOM can only be read and changed by a script in that page. Each step ports the
+/// function of the same purpose in react-snap's `index.js` and `src/puppeteer_utils.js`
+/// (Copyright (c) 2017 stereobooster, MIT).
+namespace react_snap
+
+/// A function expression that takes the job, finishes the page and answers what the crawler needs.
+priv const PAGE_SCRIPT: str = r#"async job => {
+  const all = selector => Array.from(document.querySelectorAll(selector));
+  const head = () => document.head || document.documentElement;
+  const link = attrs => {
+    const tag = document.createElement("link");
+    for (const name in attrs) tag.setAttribute(name, attrs[name]);
+    return tag;
+  };
+  const stylesheets = () => all("link[rel=stylesheet]");
+  const route = url => url.replace(job.base, "");
+
+  if (job.waitForSelector) {
+    const end = Date.now() + 30000;
+    while (!document.querySelector(job.waitForSelector)) {
+      if (Date.now() > end) throw new Error("waitFor: nothing matched " + job.waitForSelector + " in 30 seconds");
+      await new Promise(resolve => setTimeout(resolve, 50));
+    }
+  }
+
+  for (const origin of job.preconnect) head().appendChild(link({ rel: "preconnect", href: origin }));
+  for (const href of job.preloadImages) (document.body || head()).appendChild(link({ rel: "preload", as: "image", href }));
+
+  const links = all("a,link[rel='alternate']").map(a => {
+    // The href of a link inside an SVG is an object.
+    if (a.href && a.href.baseVal !== undefined) return new URL(a.href.baseVal, document.baseURI).href;
+    return a.href;
+  }).concat(all("iframe").map(frame => frame.src)).filter(Boolean);
+
+  if (job.removeStyleTags) all("style").forEach(tag => tag.remove());
+  if (job.removeScriptTags) all("script").forEach(tag => tag.remove());
+  if (job.removeBlobs) stylesheets().filter(tag => tag.href.startsWith("blob:")).forEach(tag => tag.remove());
+
+  let inlined = [];
+  let cssBytes = 0;
+  if (job.inlineCss) {
+    // CSS moves from its own file into the page, so its relative addresses have to be resolved.
+    const rebase = (css, from) => css.replace(/url\(\s*(["']?)(?!["']|data:|blob:|#)(.*?)\1\s*\)/gi, (whole, quote, target) => {
+      try { return "url(" + quote + route(new URL(target, from).href) + quote + ")"; } catch (e) { return whole; }
+    });
+    const dynamic = /::?(?:before|after|first-line|first-letter|placeholder|selection|backdrop|marker|file-selector-button|cue|part\([^)]*\)|-(?:webkit|moz|ms)-[\w-]+)(?:\([^)]*\))?|:(?:hover|focus-visible|focus-within|focus|active|visited|target|checked|disabled|enabled|invalid|valid|open|popover-open|autofill)(?![\w-])/gi;
+    // Rules for a state the page is not in now, such as `:hover`, count when the element exists.
+    const used = selector => {
+      const plain = selector.replace(dynamic, "").replace(/\s*([>+~,])\s*/g, "$1").trim().replace(/([>+~,]|^)(?=[>+~,]|$)/g, "$1*");
+      try { return document.querySelector(plain) !== null; } catch (e) { return true; }
+    };
+    const critical = rules => Array.from(rules).map(rule => {
+      if (rule.selectorText !== undefined) return used(rule.selectorText) ? rule.cssText : "";
+      if (rule.type === 4 && rule.media.mediaText === "print") return "";
+      if (rule.cssRules && rule.type !== 7) {
+        const inner = critical(rule.cssRules);
+        return inner && rule.cssText.slice(0, rule.cssText.indexOf("{")) + "{" + inner + "}";
+      }
+      return rule.cssText;
+    }).join("");
+    const sheets = [];
+    for (const tag of stylesheets()) {
+      let rules;
+      // Another site's stylesheet cannot be read. It stays a normal link.
+      try { rules = tag.sheet && tag.sheet.cssRules; } catch (e) {}
+      if (!rules) continue;
+      const text = await (await fetch(tag.href)).text();
+      const wrap = css => tag.media && tag.media !== "all" ? "@media " + tag.media + "{" + css + "}" : css;
+      sheets.push({ tag, text: wrap(rebase(text, tag.href)), critical: wrap(rebase(critical(rules), tag.href)) });
+    }
+    if (sheets.length) {
+      let small = sheets.map(sheet => sheet.critical).join("");
+      small = small.replace(/@keyframes\s+([\w-]+)\s*\{(?:[^{}]*\{[^{}]*\})*[^{}]*\}/g, (rule, name) => small.split(name).length > 2 ? rule : "");
+      const whole = sheets.map(sheet => sheet.text).join("\n");
+      const inlineAll = small.length * 2 >= whole.length;
+      const style = document.createElement("style");
+      style.type = "text/css";
+      style.textContent = inlineAll ? whole : small;
+      cssBytes = new Blob([style.textContent]).size;
+      head().appendChild(style);
+      if (inlineAll) {
+        inlined = sheets.map(sheet => route(sheet.tag.href));
+        sheets.forEach(sheet => sheet.tag.remove());
+      } else {
+        const fallback = document.createElement("noscript");
+        head().appendChild(fallback);
+        for (const { tag } of sheets) {
+          fallback.appendChild(tag.cloneNode(false));
+          tag.setAttribute("rel", "preload");
+          tag.setAttribute("as", "style");
+          // An `onload` set here would run now, so it gets its real name when the page is saved.
+          tag.setAttribute("react-snap-onload", "this.onload=null;this.rel='stylesheet'");
+          head().appendChild(tag);
+        }
+      }
+    }
+  }
+
+  if (job.chunksFix) {
+    const local = Array.from(document.scripts).filter(tag => tag.src && tag.src.startsWith(job.base));
+    const main = { CRA1: /main\.[\w]{8}.js|main\.[\w]{8}\.chunk\.js/, CRA2: /main\.[\w]{8}\.chunk\.js/, Parcel: /main\.[\w]{8}\.js/ }[job.chunksFix];
+    const chunk = { CRA1: /(\w+)\.[\w]{8}(\.chunk)?\.js/, CRA2: /(\w+)\.[\w]{8}\.chunk\.js/, Parcel: /(\w+)\.[\w]{8}\.js/ }[job.chunksFix];
+    if (local.some(tag => main.test(tag.src))) {
+      const firstStyle = document.querySelector("style");
+      const preload = tag => {
+        if (job.http2PushManifest) return;
+        const hint = link({ rel: "preload", as: "script", href: route(tag.src) });
+        if (job.inlineCss && firstStyle) firstStyle.parentNode.insertBefore(hint, firstStyle); else head().appendChild(hint);
+      };
+      const name = tag => (chunk.exec(tag.src) || [])[1];
+      const chunks = local.filter(name);
+      if (job.chunksFix === "CRA1") {
+        const root = tag => name(tag) === "main" || name(tag) === "vendors";
+        chunks.filter(root).forEach(preload);
+        chunks.filter(tag => !root(tag)).reverse().forEach(tag => { tag.remove(); preload(tag); });
+      } else if (job.chunksFix === "CRA2") {
+        const early = chunks.filter(tag => tag.closest("head"));
+        chunks.slice(early.length).forEach(preload);
+        early.reverse().forEach(tag => { tag.remove(); preload(tag); });
+      } else {
+        chunks.filter(tag => name(tag) !== "main").forEach(tag => { tag.remove(); preload(tag); });
+      }
+    }
+  }
+
+  if (job.asyncScriptTags) all("script[src]").forEach(tag => tag.setAttribute("async", "true"));
+
+  const escapes = { "<": "\\u003C", ">": "\\u003E", "/": "\\u002F", "\u2028": "\\u2028", "\u2029": "\\u2029" };
+  const literal = value => JSON.stringify(value).replace(/[<>\/\u2028\u2029]/g, c => escapes[c]);
+  let state = "";
+  if (Object.keys(job.ajax).length) state += "window.snapStore=" + literal(job.ajax) + ";";
+  const saved = window.snapSaveState && window.snapSaveState();
+  for (const key of Object.keys(saved || {})) state += "window[" + literal(key) + "]=" + literal(saved[key]) + ";";
+  if (state) {
+    const tag = document.createElement("script");
+    tag.type = "text/javascript";
+    tag.text = state;
+    const first = document.scripts[0];
+    if (first) first.parentNode.insertBefore(tag, first); else head().appendChild(tag);
+  }
+
+  if (job.fixInsertRule) all("style").forEach(tag => {
+    if (tag.innerHTML === "" && tag.sheet) tag.innerHTML = Array.from(tag.sheet.cssRules).map(rule => rule.cssText).join("");
+  });
+
+  const mark = (tag, name, on) => on ? tag.setAttribute(name, name) : tag.removeAttribute(name);
+  all("[type=radio],[type=checkbox]").forEach(tag => mark(tag, "checked", tag.checked));
+  all("option").forEach(tag => mark(tag, "selected", tag.selected));
+
+  const doctype = document.doctype ? new XMLSerializer().serializeToString(document.doctype) : "";
+  const html = doctype + (document.documentElement ? document.documentElement.outerHTML : "");
+  return { links, html: html.replace(/react-snap-onload/g, "onload"), title: document.title, url: location.href, inlined, cssBytes };
+}"#
+
+/// What the page script is told, in the names it uses.
+@derive(std.Json)
+pub struct PageJob {
+    base: str
+    @std.Json(rename: "waitForSelector")
+    wait_for_selector: str
+    preconnect: Vec<str>
+    @std.Json(rename: "preloadImages")
+    preload_images: Vec<str>
+    @std.Json(rename: "removeStyleTags")
+    remove_style_tags: bool
+    @std.Json(rename: "removeScriptTags")
+    remove_script_tags: bool
+    @std.Json(rename: "removeBlobs")
+    remove_blobs: bool
+    @std.Json(rename: "inlineCss")
+    inline_css: bool
+    @std.Json(rename: "chunksFix")
+    chunks_fix: str
+    @std.Json(rename: "http2PushManifest")
+    http2_push_manifest: bool
+    @std.Json(rename: "asyncScriptTags")
+    async_script_tags: bool
+    @std.Json(rename: "fixInsertRule")
+    fix_insert_rule: bool
+    ajax: std.json.Value
+}
+
+/// What the page script answers.
+@derive(std.Json)
+pub struct PageResult {
+    links: Vec<str>
+    html: str
+    title: str
+    url: str
+    /// The routes of the stylesheets that are now part of the page.
+    inlined: Vec<str>
+    @std.Json(rename: "cssBytes")
+    css_bytes: u64
+}
+
+/// The expression that runs `job` in a page.
+pub fn page_expression(job: PageJob) -> str { "($PAGE_SCRIPT)(${std.json.encode(job)})" }

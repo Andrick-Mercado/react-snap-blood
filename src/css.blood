@@ -1,0 +1,290 @@
+/// A conservative CSS minifier: comments, insignificant whitespace and redundant semicolons go,
+/// everything that could change meaning stays byte for byte.
+namespace react_snap
+
+priv fn css_space(c: u8) -> bool {
+    c == ' ' || c == '\n' || c == '\r' || c == '\t' || c == 12
+}
+
+/// The end of the quoted string that starts at `at`.
+priv fn css_string_end(b: [u8], at: u64) -> u64 {
+    let quote = b[at]
+    let i = at + 1
+    while i < b.len() {
+        if b[i] == '\\' {
+            i += 2
+        } else if b[i] == quote {
+            return i + 1
+        } else {
+            i += 1
+        }
+    }
+    b.len()
+}
+
+/// The end of the comment that starts at `at`.
+priv fn css_comment_end(b: [u8], at: u64) -> u64 {
+    let i = at + 2
+    while i + 1 < b.len() {
+        if b[i] == '*' && b[i + 1] == '/' { return i + 2 }
+        i += 1
+    }
+    b.len()
+}
+
+priv fn css_comment_at(b: [u8], at: u64) -> bool {
+    at + 1 < b.len() && b[at] == '/' && b[at + 1] == '*'
+}
+
+/// Whether an unquoted `url(` token starts at `at`. Its contents have their own syntax, in which
+/// `;`, `{` and `/*` mean nothing.
+priv fn css_url_at(b: [u8], at: u64) -> bool {
+    if at + 4 > b.len() || !std.bytes.eq_ignore_ascii_case(b, at, at + 4, "url(") { return false }
+    let i = at + 4
+    while i < b.len() && css_space(b[i]) { i += 1 }
+    i < b.len() && b[i] != '"' && b[i] != '\''
+}
+
+priv fn css_url_end(b: [u8], at: u64) -> u64 {
+    let i = at + 4
+    while i < b.len() {
+        if b[i] == '\\' {
+            i += 2
+        } else if b[i] == ')' {
+            return i + 1
+        } else {
+            i += 1
+        }
+    }
+    b.len()
+}
+
+priv fn css_min(a: u64, b: u64) -> u64 { if a < b { a } else { b } }
+
+/// The end of the token at `at` that must be copied whole, or `at` when it is an ordinary byte.
+priv fn css_opaque_end(b: [u8], at: u64) -> u64 {
+    if b[at] == '"' || b[at] == '\'' { return css_min(css_string_end(b, at), b.len()) }
+    if b[at] == '\\' { return css_min(at + 2, b.len()) }
+    if (b[at] == 'u' || b[at] == 'U') && css_url_at(b, at) { return css_min(css_url_end(b, at), b.len()) }
+    at
+}
+
+/// Which grammar a stretch of CSS follows.
+@derive(Copy, Eq)
+priv enum CssPart {
+    /// A rule's selector.
+    Selector
+    /// An at-rule's prelude, such as a media query, where whitespace separates keywords.
+    AtRule
+    /// The value of a declaration.
+    Value
+}
+
+/// Writes `b[from..to]` with comments dropped and whitespace collapsed for `part`.
+priv fn css_squeeze(mut out: std.bytes.Bytes, b: [u8], from: u64, to: u64, part: CssPart) {
+    let i = from
+    let space = false
+    let wrote = false
+    let last: u8 = 0
+    let depth: u64 = 0
+    while i < to {
+        let c = b[i]
+        if css_space(c) {
+            space = true
+            i += 1
+            continue
+        }
+        if css_comment_at(b, i) {
+            // A comment separates tokens, so it counts as whitespace.
+            space = true
+            i = css_min(css_comment_end(b, i), to)
+            continue
+        }
+        let tight_after = last == ',' || last == '(' || (part is .Selector && last == '>' && depth == 0) || (part is .Value && last == '!')
+        let tight_before = c == ',' || c == ')' || (part is .Selector && c == '>' && depth == 0) || (part is .Value && c == '!')
+        if space && wrote && !tight_after && !tight_before { out.push_byte(' ') }
+        space = false
+        wrote = true
+        let end = css_min(css_opaque_end(b, i), to)
+        if end > i {
+            out.push_bytes(b[i..end])
+            // The last byte of an escape or a string is never punctuation.
+            last = 'a'
+            i = end
+            continue
+        }
+        if c == '(' { depth += 1 }
+        if c == ')' && depth > 0 { depth -= 1 }
+        out.push_byte(c)
+        last = c
+        i += 1
+    }
+}
+
+/// Where the statement at `from` stops: the first `{`, `;` or `}` outside strings, urls,
+/// comments and brackets.
+priv fn css_statement_end(b: [u8], from: u64) -> u64 {
+    let i = from
+    let depth: u64 = 0
+    while i < b.len() {
+        if css_comment_at(b, i) {
+            i = css_comment_end(b, i)
+            continue
+        }
+        let end = css_opaque_end(b, i)
+        if end > i {
+            i = end
+            continue
+        }
+        let c = b[i]
+        if c == '(' || c == '[' { depth += 1 }
+        if (c == ')' || c == ']') && depth > 0 { depth -= 1 }
+        if depth == 0 && (c == '{' || c == ';' || c == '}') { return i }
+        i += 1
+    }
+    b.len()
+}
+
+/// The end of the block whose `{` is at `at`, one past its `}`.
+priv fn css_block_end(b: [u8], at: u64) -> u64 {
+    let i = at
+    let depth: u64 = 0
+    while i < b.len() {
+        if css_comment_at(b, i) {
+            i = css_comment_end(b, i)
+            continue
+        }
+        let end = css_opaque_end(b, i)
+        if end > i {
+            i = end
+            continue
+        }
+        if b[i] == '{' { depth += 1 }
+        if b[i] == '}' {
+            depth -= 1
+            if depth == 0 { return i + 1 }
+        }
+        i += 1
+    }
+    b.len()
+}
+
+/// The `:` that splits a declaration, or `to` when there is none.
+priv fn css_colon(b: [u8], from: u64, to: u64) -> u64 {
+    for i in from..to {
+        if b[i] == ':' { return i }
+    }
+    to
+}
+
+priv fn css_skip_space(b: [u8], from: u64, to: u64) -> u64 {
+    let i = from
+    while i < to {
+        if css_space(b[i]) {
+            i += 1
+        } else if css_comment_at(b, i) {
+            i = css_min(css_comment_end(b, i), to)
+        } else {
+            return i
+        }
+    }
+    to
+}
+
+priv fn css_is_custom(b: [u8], from: u64) -> bool {
+    from + 1 < b.len() && b[from] == '-' && b[from + 1] == '-'
+}
+
+priv fn css_declaration(mut out: std.bytes.Bytes, b: [u8], from: u64, to: u64) {
+    let colon = css_colon(b, from, to)
+    css_squeeze(mut out, b, from, colon, .Value)
+    if colon == to { return }
+    out.push_byte(':')
+    if css_is_custom(b, from) {
+        // Scripts can read a custom property's exact text, so only its ends are trimmed.
+        let start = colon + 1
+        while start < to && css_space(b[start]) { start += 1 }
+        let end = to
+        while end > start && css_space(b[end - 1]) { end -= 1 }
+        if start == end { out.push_byte(' ') } else { out.push_bytes(b[start..end]) }
+    } else {
+        css_squeeze(mut out, b, colon + 1, to, .Value)
+    }
+}
+
+/// Minifies a stylesheet, or the declarations of a `style` attribute.
+pub fn minify_css(css: str) -> str {
+    let source = std.bytes.of_str(css)
+    let b: [u8] = source.view_of()
+    let out = std.bytes.Bytes.with_capacity(b.len())
+    let i: u64 = 0
+    // Whether a `;` is owed before the next statement of the same block.
+    let owed = false
+    while i < b.len() {
+        if css_space(b[i]) {
+            i += 1
+            continue
+        }
+        if css_comment_at(b, i) {
+            let end = css_comment_end(b, i)
+            // `/*!` marks a licence, which has to stay.
+            if i + 2 < b.len() && b[i + 2] == '!' {
+                if owed { out.push_byte(';') }
+                owed = false
+                out.push_bytes(b[i..end])
+            }
+            i = end
+            continue
+        }
+        if b[i] == '}' {
+            owed = false
+            out.push_byte('}')
+            i += 1
+            continue
+        }
+        if b[i] == ';' {
+            i += 1
+            continue
+        }
+        let stop = css_statement_end(b, i)
+        if owed { out.push_byte(';') }
+        owed = false
+        if stop < b.len() && b[stop] == '{' && css_is_custom(b, i) {
+            // `--name: { .. }` holds free text.
+            let block = css_block_end(b, stop)
+            let end = css_statement_end(b, block)
+            css_declaration(mut out, b, i, end)
+            owed = true
+            i = end
+        } else if stop < b.len() && b[stop] == '{' {
+            css_squeeze(mut out, b, i, stop, if b[i] == '@' { .AtRule } else { .Selector })
+            out.push_byte('{')
+            i = stop + 1
+        } else {
+            if b[i] == '@' {
+                css_squeeze(mut out, b, i, stop, .AtRule)
+            } else {
+                css_declaration(mut out, b, i, stop)
+            }
+            owed = true
+            i = stop
+        }
+    }
+    // A stylesheet's own statements, such as `@import`, end in `;` even when they come last.
+    if owed && css_ends_in_statement(b) { out.push_byte(';') }
+    out.to_str() ?? css.clone()
+}
+
+/// Whether the source ends in an at-statement (`@import ..;`), whose `;` is part of it.
+priv fn css_ends_in_statement(b: [u8]) -> bool {
+    let i = css_skip_space(b, 0, b.len())
+    let last = i
+    while i < b.len() {
+        last = i
+        let stop = css_statement_end(b, i)
+        if stop >= b.len() { break }
+        let next = if b[stop] == '{' { css_block_end(b, stop) } else { stop + 1 }
+        i = css_skip_space(b, next, b.len())
+    }
+    last < b.len() && b[last] == '@'
+}

@@ -1,0 +1,38 @@
+/// The web server the crawled pages are loaded from, on this machine only.
+namespace react_snap
+
+/// Serves the files under `root` below `public_path`. Any other address gets the page that
+/// `200.html` holds, so that the app's own router can answer it.
+pub layer SiteFiles(move root: str, move public_path: str): http.App needs { std.sys.Fs } {
+    /// Every address is answered in `handle`, so there are no routes to declare.
+    fn routes(mut _b: http.RouterBuilder) fails { http.RouteConflict } {}
+
+    fn handle(mut req: http.Request) -> http.Response { serve_site(root, public_path, req) }
+}
+
+priv fn serve_site(root: str, public_path: str, req: http.Request) -> http.Response needs { std.sys.Fs } {
+    let dir = std.path.OsPath.from_str(root)
+    let options = http.FileOptions { cache_control: .Some("public, max-age=0"), symlinks: .WithinRoot, max_buffered_bytes: 1 << 30 }
+    let path = std.text.from_utf8_lossy(req.path())
+    if below_public_path(path, public_path) is .Some(inner) {
+        let found = http.serve_file(dir, inner, req, options)
+        if found.status != 404 { return found }
+    }
+    http.serve_file(dir, "/200.html", req, options)
+}
+
+/// `path` without the public path in front, or `.None` when it is outside it.
+pub fn below_public_path(path: str, public_path: str) -> Option<str> {
+    if !path.starts_with(public_path) { return .None }
+    let inner = path[public_path.len()..path.len()]
+    if inner.is_empty() { return .Some("/") }
+    if inner.starts_with("/") { .Some(inner.clone()) } else { .None }
+}
+
+test "server: the public path is taken off whole segments" {
+    assert below_public_path("/a/b", "") == .Some("/a/b")
+    assert below_public_path("/app/b", "/app") == .Some("/b")
+    assert below_public_path("/app", "/app") == .Some("/")
+    assert below_public_path("/apple", "/app") == .None
+    assert below_public_path("/b", "/app") == .None
+}

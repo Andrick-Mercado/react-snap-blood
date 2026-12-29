@@ -1,0 +1,583 @@
+/// The HTML minifier. Its rules, most of all which whitespace may go, follow html-minifier 4
+/// (https://github.com/kangax/html-minifier, MIT), which react-snap uses, so that the same
+/// `minifyHtml` options give the same page.
+namespace react_snap
+
+@derive(Eq, Show)
+pub struct MinifyHtml {
+    pub collapse_whitespace: bool = false
+    pub conservative_collapse: bool = false
+    pub collapse_inline_tag_whitespace: bool = false
+    pub collapse_boolean_attributes: bool = false
+    pub decode_entities: bool = false
+    pub remove_attribute_quotes: bool = false
+    pub remove_comments: bool = false
+    pub remove_empty_attributes: bool = false
+    pub remove_redundant_attributes: bool = false
+    pub remove_script_type_attributes: bool = false
+    pub remove_style_link_type_attributes: bool = false
+    pub sort_attributes: bool = false
+    pub sort_class_name: bool = false
+    pub use_short_doctype: bool = false
+    pub minify_css: bool = false
+}
+
+/// Non-empty tags that keep the whitespace around them.
+priv fn is_inline_tag(tag: str) -> bool {
+    match tag {
+        "bdi" | "bdo" | "button" | "cite" | "code" | "dfn" | "label" | "math" | "object" => true
+        "q" | "rt" | "rtc" | "ruby" | "select" | "svg" | "textarea" => true
+        _ => is_inline_text_tag(tag)
+    }
+}
+
+/// Non-empty tags that keep the whitespace inside them.
+priv fn is_inline_text_tag(tag: str) -> bool {
+    match tag {
+        "a" | "abbr" | "acronym" | "b" | "big" | "del" | "em" | "font" | "i" | "ins" | "kbd" => true
+        "mark" | "nobr" | "rp" | "s" | "samp" | "small" | "span" | "strike" | "strong" => true
+        "sub" | "sup" | "time" | "tt" | "u" | "var" => true
+        _ => false
+    }
+}
+
+/// `comment` stands for a comment or another place without a tag.
+priv fn is_inline_void_tag(tag: str) -> bool {
+    match tag {
+        "comment" | "img" | "input" | "wbr" => true
+        _ => false
+    }
+}
+
+priv fn is_boolean_attr(name: str) -> bool {
+    match name {
+        "allowfullscreen" | "async" | "autofocus" | "autoplay" | "checked" | "compact" => true
+        "controls" | "declare" | "default" | "defaultchecked" | "defaultmuted" => true
+        "defaultselected" | "defer" | "disabled" | "enabled" | "formnovalidate" => true
+        "hidden" | "indeterminate" | "inert" | "ismap" | "itemscope" | "loop" => true
+        "multiple" | "muted" | "nohref" | "noresize" | "noshade" | "novalidate" => true
+        "nowrap" | "open" | "pauseonexit" | "readonly" | "required" | "reversed" => true
+        "scoped" | "seamless" | "selected" | "sortable" | "truespeed" => true
+        "typemustmatch" | "visible" => true
+        _ => false
+    }
+}
+
+/// The length of the no-break space at `at`, or 0.
+priv fn nbsp_len(s: str, at: u64) -> u64 {
+    if at + 1 < s.len() && s.byte(at) == 0xC2 && s.byte(at + 1) == 0xA0 { 2 } else { 0 }
+}
+
+/// Where the run of whitespace and no-break spaces from `at` ends.
+priv fn space_run_end(s: str, at: u64) -> u64 {
+    let i = at
+    while i < s.len() {
+        if html_space(s.byte(i)) {
+            i += 1
+        } else if nbsp_len(s, i) == 2 {
+            i += 2
+        } else {
+            break
+        }
+    }
+    i
+}
+
+/// Where the run of whitespace and no-break spaces at the end of `s` starts.
+priv fn trailing_space_start(s: str) -> u64 {
+    let i = s.len()
+    while i > 0 {
+        if html_space(s.byte(i - 1)) {
+            i -= 1
+        } else if i >= 2 && nbsp_len(s, i - 2) == 2 {
+            i -= 2
+        } else {
+            break
+        }
+    }
+    i
+}
+
+priv fn is_all_space(s: str) -> bool { space_run_end(s, 0) == s.len() }
+
+priv fn ends_in_space(s: str) -> bool { trailing_space_start(s) < s.len() }
+
+/// Writes the whitespace run `s[from..to]` with each stretch of plain whitespace as one space,
+/// leaving out the first or last stretch when it touches a trimmed edge.
+priv fn push_space_run(mut out: std.bytes.Bytes, s: str, from: u64, to: u64, trim_start: bool, trim_end: bool) {
+    let i = from
+    while i < to {
+        if nbsp_len(s, i) == 2 {
+            out.push_byte(0xC2)
+            out.push_byte(0xA0)
+            i += 2
+            continue
+        }
+        let start = i
+        while i < to && html_space(s.byte(i)) { i += 1 }
+        if !(trim_start && start == from) && !(trim_end && i == to) { out.push_byte(' ') }
+    }
+}
+
+priv fn collapse_space(s: str, trim_left: bool, trim_right: bool, inner: bool, conservative: bool) -> str {
+    let out = std.bytes.Bytes.with_capacity(s.len())
+    let left = space_run_end(s, 0)
+    let right = if left == s.len() { s.len() } else { trailing_space_start(s) }
+    if left > 0 {
+        let to_end = left == s.len()
+        if trim_left || (trim_right && to_end) {
+            push_space_run(mut out, s, 0, left, trim_left, trim_right && to_end)
+            if conservative && out.is_empty() { out.push_byte(' ') }
+        } else if inner && s[0..left] != "\t" {
+            push_space_run(mut out, s, 0, left, false, false)
+        } else {
+            out.push_str(s[0..left])
+        }
+    }
+    let i = left
+    while i < right {
+        let start = i
+        while i < right && !html_space(s.byte(i)) && nbsp_len(s, i) == 0 { i += 1 }
+        out.push_str(s[start..i])
+        let end = if i < right { space_run_end(s, i) } else { i }
+        if end > i {
+            if inner && s[i..end] != "\t" {
+                push_space_run(mut out, s, i, end, false, false)
+            } else {
+                out.push_str(s[i..end])
+            }
+        }
+        i = end
+    }
+    if right < s.len() && right >= left {
+        if trim_right {
+            let before = out.len()
+            push_space_run(mut out, s, right, s.len(), false, true)
+            if conservative && out.len() == before { out.push_byte(' ') }
+        } else if inner && s[right..s.len()] != "\t" {
+            push_space_run(mut out, s, right, s.len(), false, false)
+        } else {
+            out.push_str(s[right..s.len()])
+        }
+    }
+    out.to_str() ?? s.clone()
+}
+
+/// Whether whitespace right after `prev` may go: `prev` is a tag name, `/name`, `comment`, or
+/// empty when the text has nothing before it.
+priv fn trims_after(prev: str, options: MinifyHtml) -> bool {
+    if prev.is_empty() || is_inline_void_tag(prev) { return false }
+    if options.collapse_inline_tag_whitespace { return true }
+    if prev.starts_with("/") { !is_inline_tag(prev[1..prev.len()]) } else { !is_inline_text_tag(prev) }
+}
+
+priv fn trims_before(next: str, options: MinifyHtml) -> bool {
+    if next.is_empty() || is_inline_void_tag(next) { return false }
+    if options.collapse_inline_tag_whitespace { return true }
+    if next.starts_with("/") { !is_inline_text_tag(next[1..next.len()]) } else { !is_inline_tag(next) }
+}
+
+priv fn collapse_between(s: str, prev: str, next: str, options: MinifyHtml) -> str {
+    let inner = !prev.is_empty() && !next.is_empty()
+    collapse_space(s, trims_after(prev, options), trims_before(next, options), inner, options.conservative_collapse)
+}
+
+/// Turns the references a browser writes back into characters, where the character alone means
+/// the same. Every other reference stays as it is.
+priv fn decode_entities(s: str, in_attr: bool) -> str {
+    let out = std.bytes.Bytes.with_capacity(s.len())
+    let i: u64 = 0
+    while i < s.len() {
+        if s.byte(i) != '&' {
+            out.push_byte(s.byte(i))
+            i += 1
+        } else if std.text.matches_at(s, i, "&nbsp;") {
+            out.push_str("\u{a0}")
+            i += 6
+        } else if std.text.matches_at(s, i, "&gt;") {
+            out.push_byte('>')
+            i += 4
+        } else if in_attr && std.text.matches_at(s, i, "&lt;") {
+            out.push_byte('<')
+            i += 4
+        } else if in_attr && std.text.matches_at(s, i, "&quot;") {
+            out.push_byte('"')
+            i += 6
+        } else if std.text.matches_at(s, i, "&amp;") && !starts_reference(s, i + 5) {
+            out.push_byte('&')
+            i += 5
+        } else {
+            out.push_byte('&')
+            i += 1
+        }
+    }
+    out.to_str() ?? s.clone()
+}
+
+/// Whether the text at `at`, which follows an escaped `&`, reads as the rest of a reference.
+priv fn starts_reference(s: str, at: u64) -> bool {
+    at < s.len() && (std.text.is_ascii_alnum(s.byte(at)) || s.byte(at) == '#')
+}
+
+priv fn attr_value(attrs: Vec<HtmlAttr>, name: str) -> Option<str> {
+    for a in attrs {
+        if a.name == name { return .Some((a.value.clone()) ?? "") }
+    }
+    .None
+}
+
+priv fn has_attr(attrs: Vec<HtmlAttr>, name: str) -> bool { attr_value(attrs, name) is .Some(_) }
+
+priv fn is_script_type(value: str) -> bool {
+    let kind = std.text.ascii_lower_str(value.split(";")[0].trim())
+    match kind {
+        "" | "text/javascript" | "text/ecmascript" | "text/jscript" => true
+        "application/javascript" | "application/x-javascript" | "application/ecmascript" => true
+        _ => false
+    }
+}
+
+priv fn is_css_type(value: str) -> bool {
+    let kind = std.text.ascii_lower_str(value.trim())
+    kind == "" || kind == "text/css"
+}
+
+priv fn is_redundant_attr(tag: str, name: str, value: str, attrs: Vec<HtmlAttr>) -> bool {
+    let v = std.text.ascii_lower_str(value.trim())
+    if tag == "script" { return (name == "language" && v == "javascript") || (name == "charset" && !has_attr(attrs, "src")) }
+    if tag == "form" { return name == "method" && v == "get" }
+    if tag == "input" { return name == "type" && v == "text" }
+    if tag == "a" { return name == "name" && has_attr(attrs, "id") }
+    tag == "area" && name == "shape" && v == "rect"
+}
+
+priv fn is_removable_when_empty(tag: str, name: str) -> bool {
+    match name {
+        "class" | "id" | "style" | "title" | "lang" | "dir" => true
+        "onfocus" | "onblur" | "onchange" | "onclick" | "ondblclick" => true
+        "onmousedown" | "onmouseup" | "onmouseover" | "onmousemove" | "onmouseout" => true
+        "onkeypress" | "onkeydown" | "onkeyup" => true
+        _ => tag == "input" && name == "value"
+    }
+}
+
+priv fn is_uri_attr(tag: str, name: str) -> bool {
+    match name {
+        "href" => tag == "a" || tag == "area" || tag == "link" || tag == "base"
+        "src" => tag == "img" || tag == "input" || tag == "script"
+        "action" => tag == "form"
+        "cite" => tag == "q" || tag == "blockquote" || tag == "ins" || tag == "del"
+        "data" => tag == "object"
+        _ => false
+    }
+}
+
+/// How often each name occurs, for sorting common names first, which compresses better.
+priv fn count_name(mut counts: Map<str, u64>, name: str) {
+    let n = counts.lookup(name) ?? 0
+    counts.insert(name.clone(), n + 1)
+}
+
+priv fn by_count(counts: Map<str, u64>, a: str, b: str) -> Ordering {
+    let left = counts.lookup(a) ?? 0
+    let right = counts.lookup(b) ?? 0
+    if left != right { right.cmp(left) } else { std.text.cmp(a, b) }
+}
+
+priv struct NameCounts {
+    attrs: Map<str, u64>
+    classes: Map<str, u64>
+}
+
+priv fn attr_key(tag: str, name: str) -> str { "$tag $name" }
+
+priv fn count_names(tokens: Vec<HtmlToken>, options: MinifyHtml) -> NameCounts {
+    let counts = NameCounts { attrs: Map.new(), classes: Map.new() }
+    if !options.sort_attributes && !options.sort_class_name { return counts }
+    for token in tokens {
+        if token is .Start { tag, attrs, .. } {
+            for a in attrs {
+                count_name(mut counts.attrs, attr_key(tag, a.name))
+                if a.name == "class" {
+                    for class in std.text.split_whitespace((a.value.clone()) ?? "") {
+                        count_name(mut counts.classes, class)
+                    }
+                }
+            }
+        }
+    }
+    counts
+}
+
+/// Rewrites one attribute's value the way its meaning allows.
+priv fn clean_attr_value(tag: str, name: str, value: str, attrs: Vec<HtmlAttr>, options: MinifyHtml, counts: NameCounts) -> str {
+    if name == "class" {
+        let classes = std.text.split_whitespace(value)
+        if options.sort_class_name { classes.sort_by { a, b => by_count(counts.classes, a, b) } }
+        return std.text.join(classes, " ")
+    }
+    if name == "style" {
+        return if options.minify_css { minify_css_attr(value) } else { value.trim() }
+    }
+    if is_uri_attr(tag, name) { return value.trim() }
+    if name == "content" && tag == "meta" && (attr_value(attrs, "name") ?? "") == "viewport" {
+        return shorten_viewport(value)
+    }
+    value.clone()
+}
+
+/// A `style` attribute's text may hold character references, whose `;` ends no declaration.
+priv fn minify_css_attr(value: str) -> str {
+    if value.contains("&") { value.trim() } else { minify_css(value) }
+}
+
+/// `width=device-width, initial-scale=1.0` as `width=device-width,initial-scale=1`.
+priv fn shorten_viewport(value: str) -> str {
+    let parts: Vec<str> = []
+    for part in std.text.join(std.text.split_whitespace(value), "").split(",") {
+        let end = if part.ends_with(".0") { part.len() - 2 } else { part.len() }
+        let short: str = part[0..end].clone()
+        parts.push(move short)
+    }
+    std.text.join(parts, ",")
+}
+
+priv fn can_drop_quotes(value: str) -> bool {
+    if value.is_empty() { return false }
+    for i in 0..value.len() {
+        let c = value.byte(i)
+        if html_space(c) || c == '"' || c == '\'' || c == '`' || c == '=' || c == '<' || c == '>' { return false }
+    }
+    true
+}
+
+priv fn drops_attr(tag: str, name: str, value: str, attrs: Vec<HtmlAttr>, options: MinifyHtml) -> bool {
+    (options.remove_redundant_attributes && is_redundant_attr(tag, name, value, attrs))
+        || (options.remove_script_type_attributes && tag == "script" && name == "type" && is_script_type(value))
+        || (options.remove_style_link_type_attributes && (tag == "style" || tag == "link") && name == "type" && is_css_type(value))
+        || (options.remove_empty_attributes && is_all_space(value) && is_removable_when_empty(tag, name))
+}
+
+priv fn write_start_tag(tag: str, attrs: Vec<HtmlAttr>, options: MinifyHtml, counts: NameCounts) -> str {
+    let out = "<$tag"
+    let sorted = attrs.clone()
+    if options.sort_attributes {
+        sorted.sort_by { a, b => by_count(counts.attrs, attr_key(tag, a.name), attr_key(tag, b.name)) }
+    }
+    // An unquoted value would swallow a `/` that follows it, but a browser never writes one there.
+    for a in sorted {
+        let .Some(raw) = a.value.clone() else {
+            out.push(" ${a.name}")
+            continue
+        }
+        let decoded = if options.decode_entities { decode_entities(raw, true) } else { raw }
+        let value = clean_attr_value(tag, a.name, decoded, attrs, options, counts)
+        if drops_attr(tag, a.name, value, attrs, options) { continue }
+        if options.collapse_boolean_attributes && is_boolean_attr(a.name) {
+            out.push(" ${a.name}")
+        } else if options.remove_attribute_quotes && can_drop_quotes(value) {
+            out.push(" ${a.name}=$value")
+        } else if std.text.count(value, "'") < std.text.count(value, "\"") {
+            out.push(" ${a.name}='${value.replace("'", "&#39;")}'")
+        } else {
+            out.push(" ${a.name}=\"${value.replace("\"", "&#34;")}\"")
+        }
+    }
+    out.push(">")
+    out
+}
+
+/// One piece of the output. Text can still lose its trailing whitespace when a later tag allows it.
+priv struct HtmlPiece {
+    text: str
+    kind: HtmlPieceKind
+}
+
+@derive(Eq)
+priv enum HtmlPieceKind {
+    Open
+    Close { tag: str }
+    Text
+    /// A comment or doctype. A comment that was removed is an empty piece.
+    Declaration
+}
+
+priv struct HtmlWriter {
+    options: MinifyHtml
+    pieces: Vec<HtmlPiece>
+    /// Open elements from the outermost `pre` or `textarea` in, whose whitespace is all kept.
+    keep: Vec<str>
+    /// The same from the outermost element whose inner whitespace is kept.
+    verbatim: Vec<str>
+    /// The last tag written, or `comment` after text.
+    prev: str = ""
+    /// Whether the inline text so far is empty, and whether it ends in whitespace.
+    line_empty: bool = true
+    line_space: bool = false
+}
+
+priv fn w_push(mut w: HtmlWriter, move text: str, move kind: HtmlPieceKind) {
+    w.pieces.push(HtmlPiece { text, kind })
+}
+
+/// Trims whitespace that ends the text before a tag, looking back through inline end tags.
+priv fn w_trim_back(mut w: HtmlWriter, count: u64, next: str) {
+    let left = count
+    while left > 0 {
+        let i = left - 1
+        if w.pieces[i].kind is .Close(tag) {
+            if tag == "pre" || tag == "textarea" { return }
+        } else if w.pieces[i].kind is .Text && !w.pieces[i].text.ends_with(">") {
+            let trimmed = collapse_between(w.pieces[i].text, "", next, w.options)
+            let done = !trimmed.is_empty()
+            w.pieces[i].text = trimmed
+            if done { return }
+        } else if !w.pieces[i].text.is_empty() {
+            return
+        }
+        left -= 1
+    }
+}
+
+/// Trims whitespace left before `next` by a removed comment or an earlier piece of text.
+priv fn w_squash(mut w: HtmlWriter, next: str) {
+    let n = w.pieces.len()
+    if n > 1 && (w.pieces[n - 1].text.is_empty() || w.pieces[n - 1].kind is .Declaration) { n -= 1 }
+    w_trim_back(mut w, n, next)
+}
+
+priv fn w_start(mut w: HtmlWriter, tag: str, attrs: Vec<HtmlAttr>, unary: bool, counts: NameCounts) {
+    w.prev = tag.clone()
+    if !is_inline_text_tag(tag) {
+        w.line_empty = true
+        w.line_space = false
+    }
+    if w.options.collapse_whitespace {
+        if w.keep.is_empty() { w_squash(mut w, tag) }
+        if !unary {
+            let pre = tag == "pre" || tag == "textarea"
+            if pre || !w.keep.is_empty() { w.keep.push(tag.clone()) }
+            if pre || tag == "script" || tag == "style" || !w.verbatim.is_empty() { w.verbatim.push(tag.clone()) }
+        }
+    }
+    let text = write_start_tag(tag, attrs, w.options, counts)
+    w_push(mut w, move text, .Open)
+}
+
+priv fn w_end(mut w: HtmlWriter, tag: str, empty: bool) {
+    if w.options.collapse_whitespace {
+        if w.keep.is_empty() {
+            w_squash(mut w, "/$tag")
+        } else if w.keep[w.keep.len() - 1] == tag {
+            let _ = try w.keep.pop()
+        }
+        if !w.verbatim.is_empty() && w.verbatim[w.verbatim.len() - 1] == tag { let _ = try w.verbatim.pop() }
+    }
+    w_push(mut w, "</$tag>", .Close(tag.clone()))
+    w.prev = "/$tag"
+    if !is_inline_tag(tag) {
+        w.line_empty = true
+        w.line_space = false
+    } else if empty {
+        w.line_empty = false
+        w.line_space = false
+    }
+}
+
+/// Writes text between the tags `before` and `after`, each `comment` where there is no tag.
+priv fn w_text(mut w: HtmlWriter, raw: str, before: str, after: str) {
+    let text = if w.options.decode_entities { decode_entities(raw, false) } else { raw.clone() }
+    let prev = before.clone()
+    if w.options.collapse_whitespace {
+        if w.keep.is_empty() {
+            let n = w.pieces.len()
+            if prev == "comment" && n > 0 {
+                let removed = w.pieces[n - 1].text.is_empty()
+                if removed { prev = w.prev.clone() }
+                if n > 1 && (removed || (!w.options.conservative_collapse && w.line_space)) {
+                    let earlier = w.pieces[n - 2].text.clone()
+                    let cut = trailing_space_start(earlier)
+                    if cut < earlier.len() {
+                        w.pieces[n - 2].text = earlier[0..cut].clone()
+                        text = "${earlier[cut..earlier.len()]}$text"
+                    }
+                }
+            }
+            if prev == "/nobr" || prev == "wbr" {
+                if space_run_end(text, 0) > 0 { w_trim_back(mut w, w.pieces.len() - 1, "br") }
+            } else if !prev.is_empty() && is_inline_text_tag(prev[(if prev.starts_with("/") { 1 } else { 0 })..prev.len()]) {
+                text = collapse_space(text, w.line_empty || w.line_space, false, false, w.options.conservative_collapse)
+            }
+            text = collapse_between(text, prev, after, w.options)
+            if text.is_empty() && w.line_space && prev.starts_with("/") {
+                w_trim_back(mut w, w.pieces.len(), after)
+            }
+        }
+        if w.verbatim.is_empty() && after != "html" && (prev.is_empty() || after.is_empty()) {
+            text = collapse_space(text, false, false, true, w.options.conservative_collapse)
+        }
+    }
+    w.prev = if is_all_space(text) { prev } else { "comment" }
+    w_line(mut w, text)
+    w_push(mut w, move text, .Text)
+}
+
+priv fn w_line(mut w: HtmlWriter, text: str) {
+    if text.is_empty() { return }
+    w.line_empty = false
+    w.line_space = ends_in_space(text)
+}
+
+priv fn w_raw(mut w: HtmlWriter, raw: str, tag: str, attrs: Vec<HtmlAttr>) {
+    let text = raw.clone()
+    if tag == "script" || tag == "style" {
+        if w.options.collapse_whitespace { text = collapse_space(text, true, true, false, w.options.conservative_collapse) }
+        if tag == "style" && w.options.minify_css && is_css_type(attr_value(attrs, "type") ?? "") { text = minify_css(text) }
+    }
+    w.prev = if is_all_space(text) { "" } else { "comment" }
+    w_line(mut w, text)
+    w_push(mut w, move text, .Text)
+}
+
+priv fn keeps_comment(text: str) -> bool {
+    text.starts_with("!") || text.starts_with("[if ") || text.ends_with("[endif]")
+}
+
+/// The tag next to some text, as the whitespace rules name it.
+priv fn neighbour(tokens: Vec<HtmlToken>, i: u64) -> str {
+    if i >= tokens.len() { return "comment" }
+    match tokens[i] {
+        .Start { tag, .. } => tag.clone()
+        .End(tag) => "/$tag"
+        _ => "comment"
+    }
+}
+
+/// Minifies a page that a browser serialized.
+pub fn minify_html(html: str, options: MinifyHtml) -> str {
+    let tokens = tokenize_html(if options.collapse_whitespace { html.trim() } else { html.clone() })
+    let counts = count_names(tokens, options)
+    let w = HtmlWriter { options: options.clone(), pieces: [], keep: [], verbatim: [] }
+    for i in 0..tokens.len() {
+        match tokens[i] {
+            .Doctype(text) => w_push(mut w, if options.use_short_doctype { "<!doctype html>" } else { collapse_space(text, false, false, true, false) }, .Declaration)
+            .Comment(text) => {
+                let gone = options.remove_comments && !keeps_comment(text)
+                w_push(mut w, if gone { "" } else { "<!--$text-->" }, .Declaration)
+            }
+            .Start { tag, attrs, unary } => w_start(mut w, tag, attrs, unary, counts)
+            .End(tag) => w_end(mut w, tag, i > 0 && tokens[i - 1] is .Start { .. })
+            .Text(text) => {
+                let before = if i == 0 { "" } else { neighbour(tokens, i - 1) }
+                w_text(mut w, text, before, neighbour(tokens, i + 1))
+            }
+            .Raw(text) => {
+                if tokens[i - 1] is .Start { tag, attrs, .. } { w_raw(mut w, text, tag, attrs) }
+            }
+        }
+    }
+    if options.collapse_whitespace { w_squash(mut w, "br") }
+    let out = std.text.with_capacity(html.len())
+    for piece in w.pieces { out.push(piece.text) }
+    if options.collapse_whitespace { collapse_space(out, true, true, false, options.conservative_collapse) } else { out }
+}

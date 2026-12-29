@@ -1,0 +1,54 @@
+namespace react_snap
+
+priv fn read(json: str) -> Options fails { BadOptions } { read_settings(json, .None)?.options }
+
+test "options: an empty package.json gives react-snap's defaults" {
+    let o = read("{}")?
+    assert o == Options.default()
+    assert o.port == 45678 && o.concurrency == 4 && o.source == "build" && o.destination == "build"
+}
+
+test "options: the portfolio's settings" {
+    let s = read_settings(r#"{"reactSnap": {"source": "output/wwwroot", "include": ["/", "/card/"],
+        "minifyHtml": {"collapseWhitespace": true, "removeComments": true}, "puppeteerArgs": ["--no-sandbox"],
+        "puppeteerExecutablePath": null, "headless": true, "waitFor": 6000, "viewport": {"width": 1440, "height": 900},
+        "fixWebpackChunksIssue": false, "externalServer": false, "skipThirdPartyRequests": true}}"#, .None)?
+    assert s.warnings.is_empty()
+    assert s.options.destination == "output/wwwroot"
+    assert s.options.include == ["/", "/card/"]
+    assert s.options.minify_html == .Some(MinifyHtml { collapse_whitespace: true, remove_comments: true, minify_css: true })
+    assert s.options.wait_for == .Millis(6000)
+    assert s.options.viewport == .Some(Viewport { width: 1440, height: 900 })
+    assert s.options.browser_path == .None && s.options.skip_third_party
+}
+
+test "options: the public path comes from PUBLIC_URL, then homepage, then the settings" {
+    assert read(r#"{"homepage": "https://a.github.io/app/"}"#)?.public_path == "/app"
+    assert read(r#"{"homepage": "."}"#)?.public_path == ""
+    assert read(r#"{"homepage": "https://a.dev"}"#)?.public_path == ""
+    assert read_settings(r#"{"homepage": "/a"}"#, .Some("/b"))?.options.public_path == "/b"
+    assert read(r#"{"homepage": "/a", "reactSnap": {"publicPath": "other"}}"#)?.public_path == "/other"
+}
+
+test "options: the bundler is found from the dependencies" {
+    assert read(r#"{"dependencies": {"react-scripts": "1.1.4"}}"#)?.chunks_fix == .Cra1
+    assert read(r#"{"devDependencies": {"react-scripts": "^2.0.0"}}"#)?.chunks_fix == .Cra2
+    assert read(r#"{"devDependencies": {"parcel-bundler": "1"}}"#)?.chunks_fix == .Parcel
+    assert read(r#"{"dependencies": {"react-scripts": "5.0.1"}}"#)?.chunks_fix == .Off
+}
+
+priv fn refused(json: str) -> bool { (try read(json)) is .Err(_) }
+
+test "options: what cannot work is refused with a reason" {
+    assert refused(r#"{"reactSnap": {"include": []}}"#)
+    assert refused(r#"{"reactSnap": {"include": ""}}"#)
+    assert refused(r#"{"reactSnap": {"preloadResources": true}}"#)
+    assert refused(r#"{"reactSnap": {"saveAs": "json"}}"#)
+    assert refused(r#"{"reactSnap": {"concurrency": 0}}"#)
+    assert refused("{")
+}
+
+test "options: unknown settings are named" {
+    let s = read_settings(r#"{"reactSnap": {"sorce": "a", "minifyHtml": {"minifyJS": true}}}"#, .None)?
+    assert s.warnings == ["unknown option sorce", "minifyHtml.minifyJS is not supported and has no effect"]
+}

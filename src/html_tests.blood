@@ -1,0 +1,67 @@
+namespace react_snap
+
+priv fn squeezed(html: str) -> str {
+    minify_html(html, MinifyHtml { collapse_whitespace: true, remove_comments: true })
+}
+
+/// react-snap's own defaults.
+priv fn with_defaults(html: str) -> str {
+    minify_html(html, MinifyHtml { collapse_boolean_attributes: true, collapse_whitespace: true, decode_entities: true, sort_attributes: true, minify_css: true })
+}
+
+test "html: whitespace between blocks goes, between words it becomes one space" {
+    assert squeezed("<div>\n  <p>\n a \n\n b </p>\n  <p>c</p>\n</div>\n") == "<div><p>a b</p><p>c</p></div>"
+}
+
+test "html: whitespace around inline elements stays" {
+    assert squeezed("<p>a <b>b</b> c <i> d </i> e</p>") == "<p>a <b>b</b> c <i>d </i>e</p>"
+    assert squeezed("<p><a>x</a>\n<a>y</a></p>") == "<p><a>x</a> <a>y</a></p>"
+    assert squeezed("<p>a <img src=\"b\"> c</p>") == "<p>a <img src=\"b\"> c</p>"
+}
+
+test "html: removed comments leave no double spaces" {
+    assert squeezed("<div>a <!-- x --> b</div>") == "<div>a b</div>"
+    assert squeezed("<div><!--!--><p>a</p><!-- b --></div>") == "<div><!--!--><p>a</p></div>"
+}
+
+test "html: pre, textarea and scripts keep their text" {
+    assert squeezed("<pre> a\n  <b> b </b> </pre> <textarea> c </textarea>") == "<pre> a\n  <b> b </b> </pre><textarea> c </textarea>"
+    assert squeezed("<script>\n  if (a  <  b) c('</p>');\n</script>") == "<script>if (a  <  b) c('</p>');</script>"
+}
+
+test "html: no-break spaces are text" {
+    assert with_defaults("<p>a&nbsp; b</p>") == "<p>a\u{a0} b</p>"
+    assert with_defaults("<p> &nbsp; </p>") == "<p>\u{a0}</p>"
+}
+
+test "html: entities decode only where the meaning holds" {
+    assert with_defaults("<p>a &amp; b &lt; c &gt; d &amp;copy; &amp;#38;</p>") == "<p>a & b &lt; c > d &amp;copy; &amp;#38;</p>"
+    assert with_defaults("<p title=\"a &quot;b&quot; &amp; c\"></p>") == "<p title='a \"b\" & c'></p>"
+}
+
+test "html: attributes sort by how common they are and booleans shrink" {
+    assert with_defaults("<link rel=\"preload\" as=\"script\" href=\"/a.js\">") == "<link as=\"script\" href=\"/a.js\" rel=\"preload\">"
+    assert with_defaults("<script src=\"js/main.js\" async=\"true\"></script>") == "<script async src=\"js/main.js\"></script>"
+    assert with_defaults("<i id=\"a\"></i><i class=\"a\"></i><i id=\"b\" class=\"c\"></i><i id=\"c\"></i>") == "<i id=\"a\"></i><i class=\"a\"></i><i id=\"b\" class=\"c\"></i><i id=\"c\"></i>"
+}
+
+test "html: styles are minified" {
+    assert with_defaults("<style> p { a: b; } </style><p style=\"a: b; c: d;\"></p>") == "<style>p{a:b}</style><p style=\"a:b;c:d\"></p>"
+}
+
+test "html: the viewport loses its spaces" {
+    assert squeezed("<meta name=\"viewport\" content=\"width=device-width, initial-scale=1.0\">") == "<meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">"
+}
+
+test "html: without options the page is unchanged" {
+    let page = "<!DOCTYPE html><html lang=\"en\"><head>\n <title>a &amp; b</title></head> <body><!-- c --><p hidden=\"\"> d </p></body></html>"
+    assert minify_html(page, MinifyHtml {}) == page
+}
+
+test "html: input that is not a whole page ends" {
+    assert squeezed("") == ""
+    assert squeezed("a < b") == "a < b"
+    assert squeezed("<div") == "<div>"
+    assert squeezed("<!-- a") == ""
+    assert squeezed("<style>a") == "<style>a"
+}

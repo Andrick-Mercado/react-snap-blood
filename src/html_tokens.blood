@@ -1,0 +1,151 @@
+/// Splits HTML that a browser serialized into tokens. Browsers write one dialect (every attribute
+/// is double-quoted or bare, `<` is escaped in text, void elements have no end tag), so this needs
+/// none of the error recovery a parser for hand-written HTML does.
+namespace react_snap
+
+@derive(Eq, Show)
+pub struct HtmlAttr {
+    pub name: str
+    /// `.None` when the attribute has no `=`.
+    pub value: Option<str>
+}
+
+@derive(Eq, Show)
+pub enum HtmlToken {
+    Doctype { text: str }
+    Comment { text: str }
+    Start { tag: str, attrs: Vec<HtmlAttr>, unary: bool }
+    End { tag: str }
+    Text { text: str }
+    /// The contents of a `script`, `style` or similar element, which hold no markup.
+    Raw { text: str }
+}
+
+priv fn html_space(c: u8) -> bool {
+    c == ' ' || c == '\n' || c == '\r' || c == '\t' || c == 12
+}
+
+priv fn html_name_end(c: u8) -> bool {
+    html_space(c) || c == '>' || c == '/'
+}
+
+/// Whether `tag` never has contents or an end tag.
+pub fn is_void_tag(tag: str) -> bool {
+    match tag {
+        "area" | "base" | "br" | "col" | "embed" | "hr" | "img" | "input" => true
+        "link" | "meta" | "param" | "source" | "track" | "wbr" => true
+        _ => false
+    }
+}
+
+priv fn is_raw_tag(tag: str) -> bool {
+    match tag {
+        "script" | "style" | "xmp" | "iframe" | "noembed" | "noframes" | "plaintext" => true
+        _ => false
+    }
+}
+
+priv fn slice_text(b: [u8], from: u64, to: u64) -> str {
+    std.text.from_utf8_lossy(b[from..to])
+}
+
+/// Reads a start tag's attributes from `at`, leaving `at` past the closing `>`.
+priv fn read_attrs(b: [u8], mut at: u64) -> Vec<HtmlAttr> {
+    let attrs: Vec<HtmlAttr> = []
+    while at < b.len() {
+        while at < b.len() && (html_space(b[at]) || b[at] == '/') { at += 1 }
+        if at >= b.len() { break }
+        if b[at] == '>' {
+            at += 1
+            break
+        }
+        let start = at
+        at += 1
+        while at < b.len() && b[at] != '=' && !html_name_end(b[at]) { at += 1 }
+        let name = slice_text(b, start, at)
+        if at < b.len() && b[at] == '=' {
+            at += 1
+            if at < b.len() && (b[at] == '"' || b[at] == '\'') {
+                let quote = b[at]
+                let end = std.bytes.find_byte(b, at + 1, b.len(), quote)
+                attrs.push(HtmlAttr { name, value: .Some(slice_text(b, at + 1, end)) })
+                at = if end < b.len() { end + 1 } else { end }
+            } else {
+                let from = at
+                while at < b.len() && !html_space(b[at]) && b[at] != '>' { at += 1 }
+                attrs.push(HtmlAttr { name, value: .Some(slice_text(b, from, at)) })
+            }
+        } else {
+            attrs.push(HtmlAttr { name, value: .None })
+        }
+    }
+    attrs
+}
+
+/// Where the end tag that closes the raw element `tag` begins, or the end of the input.
+priv fn raw_end(b: [u8], from: u64, tag: str) -> u64 {
+    let i = from
+    while i < b.len() {
+        i = std.bytes.find(b, i, b.len(), "</")
+        if i >= b.len() { return b.len() }
+        let after = i + 2 + tag.len()
+        if after < b.len() && html_name_end(b[after]) && std.bytes.eq_ignore_ascii_case(b, i + 2, after, tag) { return i }
+        i += 2
+    }
+    b.len()
+}
+
+priv fn is_tag_start(b: [u8], at: u64) -> bool {
+    if at + 1 >= b.len() || b[at] != '<' { return false }
+    let c = b[at + 1]
+    c == '/' || c == '!' || std.text.is_ascii_alpha(c)
+}
+
+pub fn tokenize_html(html: str) -> Vec<HtmlToken> {
+    let source = std.bytes.of_str(html)
+    let b: [u8] = source.view_of()
+    let tokens: Vec<HtmlToken> = []
+    let i: u64 = 0
+    while i < b.len() {
+        if !is_tag_start(b, i) {
+            let start = i
+            i += 1
+            while i < b.len() && !is_tag_start(b, i) { i += 1 }
+            tokens.push(.Text(slice_text(b, start, i)))
+            continue
+        }
+        if b[i + 1] == '!' {
+            if i + 4 <= b.len() && b[i + 2] == '-' && b[i + 3] == '-' {
+                let end = std.bytes.find(b, i + 4, b.len(), "-->")
+                tokens.push(.Comment(slice_text(b, i + 4, end)))
+                i = if end < b.len() { end + 3 } else { end }
+            } else {
+                let found = std.bytes.find_byte(b, i, b.len(), '>')
+                let end = if found < b.len() { found + 1 } else { found }
+                tokens.push(.Doctype(slice_text(b, i, end)))
+                i = end
+            }
+            continue
+        }
+        if b[i + 1] == '/' {
+            let start = i + 2
+            let end = std.bytes.find_byte(b, start, b.len(), '>')
+            tokens.push(.End(slice_text(b, start, end).trim()))
+            i = if end < b.len() { end + 1 } else { end }
+            continue
+        }
+        let start = i + 1
+        i = start
+        while i < b.len() && !html_name_end(b[i]) { i += 1 }
+        let tag = slice_text(b, start, i)
+        let attrs = read_attrs(b, mut i)
+        let raw = is_raw_tag(tag)
+        tokens.push(.Start { tag: tag.clone(), attrs, unary: is_void_tag(tag) })
+        if raw {
+            let end = raw_end(b, i, tag)
+            if end > i { tokens.push(.Raw(slice_text(b, i, end))) }
+            i = end
+        }
+    }
+    tokens
+}

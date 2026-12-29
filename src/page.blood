@@ -1,0 +1,200 @@
+/// What is known about one page while Chrome loads it.
+namespace react_snap
+
+/// How far a page has come.
+@derive(Copy, Eq, Show)
+pub enum Phase {
+    /// A tab is being opened.
+    Opening
+    /// The page is loading, until its network has been quiet for half a second.
+    Loading
+    /// The page is loaded and `waitFor` runs until this time.
+    Waiting { until: u64 }
+    /// Responses to keep for `cacheAjaxRequests` are still being fetched from Chrome.
+    Reading
+    /// The page script is running.
+    Scripting
+    /// The picture is being taken.
+    Shooting
+}
+
+/// A document in the page: the page's own, or a frame's.
+pub struct PageFrame {
+    id: str
+    loader: str
+    quiet: bool = false
+}
+
+/// A resource the page loaded from this site.
+pub struct PageResource { route: str }
+
+/// An entry of the HTTP/2 push manifest.
+@derive(Eq, Show)
+pub struct Push {
+    pub link: str
+    pub kind: str
+}
+
+pub struct Page {
+    /// Tells the pages of a run apart.
+    number: u64
+    route: str
+    phase: Phase = .Opening
+    /// When the current phase has taken too long.
+    deadline: u64
+    target: str = ""
+    session: str = ""
+    /// Whether Chrome confirmed the navigation. Events before that are about the blank page.
+    navigated: bool = false
+    /// The page's own document first, then its frames.
+    frames: Vec<PageFrame> = []
+    /// Requests on their way, by number, to name them when the page never settles.
+    requests: Map<str, str>
+    resources: Vec<PageResource> = []
+    origins: Vec<str> = []
+    /// Numbers of the JSON responses to keep, with their routes.
+    ajax_wanted: Map<str, str>
+    ajax_reading: u64 = 0
+    ajax: Vec<(str, std.json.Value)> = []
+}
+
+pub fn Page.new(number: u64, route: str, deadline: u64) -> Page {
+    Page { number, route: route.clone(), deadline, requests: Map.new(), ajax_wanted: Map.new() }
+}
+
+priv fn frame_index(p: Page, id: str) -> Option<u64> {
+    for i in 0..p.frames.len() {
+        if p.frames[i].id == id { return .Some(i) }
+    }
+    .None
+}
+
+/// Chrome accepted the address and `loader` is its document in the page's own frame `id`.
+pub fn Page.arrive(mut p: Page, id: str, loader: str) {
+    p.navigated = true
+    if frame_index(p, id) is .Some(i) {
+        if p.frames[i].loader == loader { return }
+        p.frames[i].loader = loader.clone()
+        p.frames[i].quiet = false
+    } else {
+        p.frames.push(PageFrame { id: id.clone(), loader: loader.clone() })
+    }
+}
+
+/// Takes note of a step in the life of the document `loader` in the frame `id`. A frame counts
+/// from its first document on, so one that never loads holds nothing up.
+pub fn Page.lifecycle(mut p: Page, id: str, loader: str, name: str) {
+    let i = match frame_index(p, id) {
+        .Some(at) => at
+        .None => {
+            p.frames.push(PageFrame { id: id.clone(), loader: loader.clone() })
+            p.frames.len() - 1
+        }
+    }
+    if name == "init" {
+        p.frames[i].loader = loader.clone()
+        p.frames[i].quiet = false
+    } else if name == "networkIdle" && p.frames[i].loader == loader {
+        p.frames[i].quiet = true
+    }
+}
+
+pub fn Page.remove_frame(mut p: Page, id: str) {
+    if frame_index(p, id) is .Some(i) {
+        let _ = try p.frames.remove(i)
+    }
+}
+
+/// Whether the page and all its frames have been quiet for half a second.
+pub fn Page.is_quiet(p: Page) -> bool {
+    if !p.navigated { return false }
+    for frame in p.frames {
+        if !frame.quiet { return false }
+    }
+    true
+}
+
+priv fn is_image(route: str) -> bool {
+    for end in [".png", ".jpg", ".jpeg", ".webp", ".gif", ".svg", ".avif"] {
+        if route.ends_with(end) { return true }
+    }
+    false
+}
+
+pub fn Page.images(p: Page) -> Vec<str> {
+    let out: Vec<str> = []
+    for r in p.resources {
+        if is_image(r.route) { out.push(r.route.clone()) }
+    }
+    out
+}
+
+/// The page's part of the HTTP/2 push manifest, without the stylesheets that were inlined.
+pub fn Page.pushes(p: Page, options: Options, inlined: Vec<str>) -> Vec<Push> {
+    let out: Vec<Push> = []
+    for r in p.resources {
+        let name = std.path.file_name_in(.Posix, r.route) ?? ""
+        let kind = if options.preload_images && is_image(r.route) {
+            "image"
+        } else if r.route.ends_with(".js") {
+            "script"
+        } else if r.route.ends_with(".css") {
+            "style"
+        } else {
+            continue
+        }
+        if kind != "image" && options.ignore_for_preload.contains(name) { continue }
+        if inlined.contains(r.route) { continue }
+        out.push(Push { link: r.route.clone(), kind })
+    }
+    out
+}
+
+/// The `http2-push-manifest.json` for all pages, leaving out pages with nothing to push.
+pub fn push_manifest(pages: Vec<(str, Vec<Push>)>) -> str {
+    let list = std.bytes.Bytes.new()
+    list.push_byte('[')
+    let first = true
+    for page in pages {
+        if page.1.is_empty() { continue }
+        if !first { list.push_byte(',') }
+        first = false
+        let links: Vec<str> = []
+        for push in page.1 { links.push("<${push.link}>;rel=preload;as=${push.kind}") }
+        list.push_str("{\"source\":")
+        std.json.push_str(mut list, page.0)
+        list.push_str(",\"headers\":[{\"key\":\"Link\",\"value\":")
+        std.json.push_str(mut list, std.text.join(links, ","))
+        list.push_str("}]}")
+    }
+    list.push_byte(']')
+    list.to_str() ?? "[]"
+}
+
+test "page: quiet once its document and frames are" {
+    let p = Page.new(0, "/", 0)
+    p.lifecycle("main", "blank", "init")
+    p.lifecycle("main", "blank", "networkIdle")
+    assert !p.is_quiet()
+    p.arrive("main", "doc")
+    assert !p.is_quiet()
+    p.lifecycle("main", "doc", "init")
+    p.lifecycle("child", "inner", "init")
+    p.lifecycle("main", "blank", "networkIdle")
+    p.lifecycle("main", "doc", "networkIdle")
+    assert !p.is_quiet()
+    p.lifecycle("child", "inner", "networkIdle")
+    assert p.is_quiet()
+    p.lifecycle("child", "next", "init")
+    assert !p.is_quiet()
+    p.remove_frame("child")
+    assert p.is_quiet()
+}
+
+test "page: the push manifest" {
+    let o = Options.default()
+    let p = Page.new(0, "/", 0)
+    for route in ["/css/big.css", "/service-worker.js", "/main.js", "/a.png"] { p.resources.push(PageResource { route: route.clone() }) }
+    assert p.pushes(o, ["/css/big.css"]) == [Push { link: "/main.js", kind: "script" }]
+    assert push_manifest([("/", p.pushes(o, [])), ("/b", [])]) == "[{\"source\":\"/\",\"headers\":[{\"key\":\"Link\",\"value\":\"</css/big.css>;rel=preload;as=style,</main.js>;rel=preload;as=script\"}]}]"
+}

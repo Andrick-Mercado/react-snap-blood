@@ -1,0 +1,35 @@
+namespace react_snap
+
+test "css: whitespace, comments and the last semicolon go" {
+    assert minify_css("/* c */ div {\n  color: red;\n  margin: 0 auto ;\n}\n p > a , b { top : 0 }") == "div{color:red;margin:0 auto}p>a,b{top:0}"
+}
+
+test "css: whitespace that means something stays" {
+    assert minify_css("a :hover { width: calc(100% - 2px) }") == "a :hover{width:calc(100% - 2px)}"
+    assert minify_css("@media screen and (min-width: 600px) { a { b: c } }") == "@media screen and (min-width: 600px){a{b:c}}"
+    assert minify_css("li:nth-child( 2n + 1 ) { a: b }") == "li:nth-child(2n + 1){a:b}"
+}
+
+test "css: strings, urls and escapes are copied" {
+    assert minify_css(r#"a { content: "a ;  } /* b */"; background: url(data:x;y/*z) }"#) == r#"a{content:"a ;  } /* b */";background:url(data:x;y/*z)}"#
+    assert minify_css(r".a\: b { c: d }") == r".a\: b{c:d}"
+}
+
+test "css: custom properties keep their text" {
+    assert minify_css(":root { --a:  1px , 2px ; --b: ; }") == ":root{--a:1px , 2px;--b: }"
+}
+
+test "css: licences and imports stay" {
+    assert minify_css("/*! mit */ @import url(a.css);") == "/*! mit */@import url(a.css);"
+    assert minify_css("@import 'a.css'; b { c: d }") == "@import 'a.css';b{c:d}"
+}
+
+test "css: declarations of a style attribute" {
+    assert minify_css("color: red; background: blue !important;") == "color:red;background:blue!important"
+}
+
+test "css: broken input ends" {
+    assert minify_css("a { b: 'c") == "a{b:'c"
+    assert minify_css("a { /* b") == "a{"
+    assert minify_css("\\") == "\\"
+}
