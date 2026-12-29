@@ -33,3 +33,19 @@ How it measures:
 - A run that fails stops the benchmark. Both versions have to save the same pages; if they do not,
   the report says which differ.
 - The original is started directly, without `npx`, which adds its own start-up time.
+
+## Result of 2026-12-29
+
+[One run](https://github.com/Andrick-Mercado/react-snap-blood/actions/runs/52584629041) of the
+workflow, 5 timed runs each, medians:
+
+| Site | Original | Blood |
+| --- | --- | --- |
+| `medium` | 12.87 s | 13.00 s |
+| `portfolio` | 32.84 s | 32.14 s |
+| `portfolio-nowait` | 8.55 s | 8.37 s |
+| Getting it onto a fresh runner (one run) | 11.9 s from npm | 0.4 s from a release, 12.7 s built from source |
+
+Both spend nearly all their time waiting for Chrome and for `waitFor`, so the language makes
+little difference to a run. `small` is left out: in that run the versions saved different pages,
+which has been corrected since.

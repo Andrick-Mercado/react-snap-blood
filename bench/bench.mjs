@@ -63,7 +63,12 @@ const cases = [];
 cases.push({
   name: "small",
   about: "the original's own `many-pages` example, default settings",
-  make: (dir) => cpSync(join(repo, "tests/examples/many-pages"), join(dir, "build"), { recursive: true }),
+  make: (dir) => {
+    // Without its <link rel="alternate">, which the published 1.23.0 does not follow and this version does.
+    const page = readFileSync(join(repo, "tests/examples/many-pages/index.html"), "utf8");
+    mkdirSync(join(dir, "build"));
+    writeFileSync(join(dir, "build/index.html"), page.replace(/<link rel="alternate"[^>]*>/, ""));
+  },
   settings: flags,
 });
 cases.push({
