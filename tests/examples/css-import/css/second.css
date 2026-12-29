@@ -1,0 +1,7 @@
+@charset "utf-8";
+/* Every way to name a file. */
+@import url(https://fonts.invalid/css2?family=A:wght@400;700&display=swap);
+@import "deep/colors.css";
+@import url("wide.css") layer(base) supports(display: grid) (min-width: 1px);
+@import 'missing.css';
+p { margin: 0 }

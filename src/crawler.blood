@@ -5,6 +5,8 @@ namespace react_snap
 /// How long a page may take to load, and how long to answer after that.
 priv const LOAD_NS: u64 = 30_000_000_000
 priv const ANSWER_NS: u64 = 60_000_000_000
+/// How long the element that `waitFor` names may take to appear.
+priv const SEEK_NS: u64 = 30_000_000_000
 priv const TICK_NS: u64 = 50_000_000
 /// How often to look at how busy Chrome is.
 priv const SAMPLE_NS: u64 = 100_000_000
@@ -16,6 +18,7 @@ priv enum Ask {
     Attach
     Setup
     Navigate
+    Seek
     Body { route: str }
     Script
     Shot
@@ -31,7 +34,15 @@ priv struct Crawl {
     /// Every route found so far, in the order found. Those before `next` are taken.
     routes: Vec<str> = []
     next: u64 = 0
+    /// The [[page_key]] of every route, because two addresses can be one page.
+    keys: Set<str>
     done: u64 = 0
+    /// How many files with a page were written, or begun.
+    saved: u64 = 0
+    /// Whether a second address was found, and with it the need for a `404.html`.
+    links: bool = false
+    /// Whether the note about links outside `publicPath` was given.
+    outside: bool = false
     pages: Vec<Page> = []
     pending: Map<u64, Pending>
     manifest: Vec<(str, Vec<Push>)> = []
@@ -66,11 +77,25 @@ priv fn dig_str(v: std.json.Value, path: [str]) -> str {
     if dig(v, path) is .Some(found) { found.as_str() ?? "" } else { "" }
 }
 
-priv fn Crawl.enqueue(mut c: Crawl, url: str) {
+priv fn Crawl.enqueue(mut c: Crawl, url: str) needs { std.sys.Stdio } {
     let .Some(route) = crawl_route(url, c.base) else { return }
-    if c.routes.contains(route) { return }
-    c.routes.push(route)
-    if c.routes.len() == 2 && c.options.crawl { c.enqueue("${c.base}${c.options.public_path}/404.html") }
+    c.add(route)
+    // A second address, even one that is not crawled, means that the site has more than one page.
+    if !c.links && c.options.crawl && !c.routes.is_empty() && c.routes[0] != route {
+        c.links = true
+        c.add("${c.options.public_path}/404.html")
+    }
+}
+
+/// Adds the page at `route`, unless it is there already or is not the app's.
+priv fn Crawl.add(mut c: Crawl, route: str) needs { std.sys.Stdio } {
+    if below_public_path(route, c.options.public_path) is .None {
+        // Another site has this address. Saved here, it could take the place of a page.
+        if !c.outside { say("⚠️  warning: links outside the public path ${c.options.public_path} are not followed, such as $route") }
+        c.outside = true
+        return
+    }
+    if c.keys.insert(page_key(route, c.options.public_path)) { c.routes.push(route.clone()) }
 }
 
 priv fn Crawl.index_of_number(c: Crawl, number: u64) -> Option<u64> {
@@ -192,6 +217,9 @@ priv fn is_site_file(route: str, source: str, public_path: str) -> bool needs { 
     std.sys.Fs.exists("$source$path") ?? false
 }
 
+/// Whether Chrome has to load the app's own page for `route`, which the built-in server refuses.
+priv fn Crawl.gets_app(c: Crawl, route: str) -> bool { !c.options.external_server && is_refused(route) }
+
 /// Sets a new tab up. Chrome can crash when a page starts to load before this is done, so
 /// [[Crawl.navigate]] follows only once every step is answered.
 priv fn Crawl.prepare(mut c: Crawl, mut chrome: Chrome, i: u64) needs { std.sys.Process } fails { ChromeError } {
@@ -210,7 +238,8 @@ priv fn Crawl.prepare(mut c: Crawl, mut chrome: Chrome, i: u64) needs { std.sys.
         setup.push(("Emulation.setDeviceMetricsOverride", "{\"width\":${v.width},\"height\":${v.height},\"deviceScaleFactor\":${v.scale},\"mobile\":${mode_word(v.mobile)}}"))
     }
     if c.options.ignore_https_errors { setup.push(("Security.setIgnoreCertificateErrors", "{\"ignore\":true}")) }
-    if c.options.skip_third_party { setup.push(("Fetch.enable", "{\"patterns\":[{\"urlPattern\":\"*\"}]}")) }
+    // Only where it is needed: a page whose requests pass through here loads slower.
+    if c.options.skip_third_party || c.gets_app(c.pages[i].route) { setup.push(("Fetch.enable", "{\"patterns\":[{\"urlPattern\":\"*\"}]}")) }
     c.pages[i].setup_left = setup.len()
     for step in setup { c.ask(mut chrome, i, .Setup, step.0, step.1)? }
 }
@@ -231,13 +260,16 @@ priv fn Crawl.advance(mut c: Crawl, mut chrome: Chrome, i: u64) needs { std.sys.
     }
     if c.pages[i].phase is .Waiting { until } {
         if now < until { return }
-        c.pages[i].phase = .Reading
-        let wanted = c.pages[i].ajax_wanted.keys()
-        c.pages[i].ajax_reading = wanted.len()
-        for request in wanted {
-            let route = c.pages[i].ajax_wanted.get(request) ?? ""
-            c.ask(mut chrome, i, .Body { route }, "Network.getResponseBody", "{\"requestId\":${std.json.encode(request)}}")?
+        if c.options.wait_for is .Selector { css } {
+            if c.pages[i].seek_until == 0 { c.pages[i].seek_until = now + SEEK_NS }
+            let left = if c.pages[i].seek_until > now { c.pages[i].seek_until - now } else { 0 }
+            c.pages[i].phase = .Seeking
+            c.pages[i].seek_loader = c.pages[i].document()
+            c.pages[i].deadline = now + left + ANSWER_NS
+            c.ask(mut chrome, i, .Seek, "Runtime.evaluate", "{\"awaitPromise\":true,\"expression\":${std.json.encode(seek_expression(css, left / 1_000_000))}}")?
+            return
         }
+        c.read(mut chrome, i)?
     }
     if c.pages[i].phase is .Reading && c.pages[i].ajax_reading == 0 {
         c.pages[i].phase = .Scripting
@@ -246,12 +278,22 @@ priv fn Crawl.advance(mut c: Crawl, mut chrome: Chrome, i: u64) needs { std.sys.
     }
 }
 
+/// Fetches the responses to keep, once the page is ready.
+priv fn Crawl.read(mut c: Crawl, mut chrome: Chrome, i: u64) needs { std.sys.Process } fails { ChromeError } {
+    c.pages[i].phase = .Reading
+    let wanted = c.pages[i].ajax_wanted.keys()
+    c.pages[i].ajax_reading = wanted.len()
+    for request in wanted {
+        let route = c.pages[i].ajax_wanted.get(request) ?? ""
+        c.ask(mut chrome, i, .Body { route }, "Network.getResponseBody", "{\"requestId\":${std.json.encode(request)}}")?
+    }
+}
+
 priv fn page_job(o: Options, base: str, page: Page) -> PageJob {
     let ajax = std.json.object()
     for entry in page.ajax { ajax.push(entry.0, entry.1) }
     PageJob {
         base: base.clone(),
-        wait_for_selector: if o.wait_for is .Selector { css } { css.clone() } else { "" },
         preconnect: if o.preconnect_third_party { page.origins.clone() } else { [] },
         // The push manifest takes the place of the links.
         preload_images: if o.preload_images && !o.http2_push_manifest { page.images() } else { [] },
@@ -328,7 +370,12 @@ priv fn Crawl.on_event(mut c: Crawl, mut chrome: Chrome, i: u64, method: str, pa
             let url = dig_str(params, ["request", "url"])
             let id = std.json.encode(dig_str(params, ["requestId"]))
             let ours = url.starts_with("${c.base}/") || origin_of(url) is .None
-            let _ = if ours {
+            let route = crawl_route(url, c.base)
+            let _ = if route is .Some(at) && c.gets_app(at) {
+                // The page still sees its own address.
+                let app = std.json.encode("${c.base}${c.options.public_path}/200.html")
+                chrome.send(c.pages[i].session, "Fetch.continueRequest", "{\"requestId\":$id,\"url\":$app}")?
+            } else if ours || !c.options.skip_third_party {
                 chrome.send(c.pages[i].session, "Fetch.continueRequest", "{\"requestId\":$id}")?
             } else {
                 chrome.send(c.pages[i].session, "Fetch.failRequest", "{\"requestId\":$id,\"errorReason\":\"Aborted\"}")?
@@ -418,6 +465,7 @@ priv fn Crawl.on_script(mut c: Crawl, mut chrome: Chrome, i: u64, reply: std.jso
         say("⚠️  warning: page not found $route")
     }
     let file = "${c.destination}$name.html"
+    c.saved += 1
     save_file(file, std.bytes.of_str(html).view_of()) catch {
         std.sys.IoError { .. } => {
             c.fail_page(mut chrome, i, "could not write $file")?
@@ -425,7 +473,7 @@ priv fn Crawl.on_script(mut c: Crawl, mut chrome: Chrome, i: u64, reply: std.jso
         }
     }
     let landed = crawl_route(page.url, c.base) ?? page.url.clone()
-    if plain_path(landed) != plain_path(route) {
+    if page_key(landed, c.options.public_path) != page_key(route, c.options.public_path) {
         say("💬  in browser redirect (${plain_path(below_public_path(landed, c.options.public_path) ?? landed)})")
         c.enqueue(page.url)
     }
@@ -472,6 +520,16 @@ priv fn Crawl.on_reply(mut c: Crawl, mut chrome: Chrome, move pending: Pending, 
         return
     }
     let wrong = dig_str(reply, ["error", "message"])
+    if pending.ask is .Seek && !wrong.is_empty() {
+        // The document went away while it was waited for, as in a redirect. The wait goes on in the
+        // next one, for the rest of its time.
+        let now = std.sys.Clock.now()
+        if now < c.pages[i].seek_until {
+            c.pages[i].left()
+            c.pages[i].deadline = now + LOAD_NS
+            return
+        }
+    }
     if !wrong.is_empty() {
         c.fail_page(mut chrome, i, wrong)?
         return
@@ -491,6 +549,14 @@ priv fn Crawl.on_reply(mut c: Crawl, mut chrome: Chrome, move pending: Pending, 
                 c.pages[i].arrive(dig_str(reply, ["result", "frameId"]), dig_str(reply, ["result", "loaderId"]))
             } else {
                 c.fail_page(mut chrome, i, "$error for ${c.base}${c.pages[i].route}")?
+            }
+        }
+        .Seek => {
+            if dig(reply, ["result", "exceptionDetails"]) is .Some(_) {
+                c.fail_page(mut chrome, i, exception_text(dig(reply, ["result"]) ?? .Null))?
+            } else {
+                c.pages[i].deadline = std.sys.Clock.now() + ANSWER_NS
+                c.read(mut chrome, i)?
             }
         }
         .Script => c.on_script(mut chrome, i, reply)?
@@ -535,16 +601,27 @@ priv fn Crawl.run(mut c: Crawl, mut chrome: Chrome) needs { std.sys.Process, std
     }
 }
 
+/// How a crawl ended.
+pub struct Crawled {
+    /// Whether everything went well. Problems with a page are printed as they come up.
+    pub well: bool
+    /// Whether a page was saved, or could have been.
+    pub saved: bool
+    /// Why the crawl could not start or go on.
+    pub problem: Option<str>
+}
+
 /// Crawls the site that is served at `http://localhost:<port>` and saves its pages under
-/// `destination`. Answers whether everything went well; problems are printed as they come up.
-pub fn crawl(options: Options, source: str, destination: str) -> bool
-    needs { std.sys.Process, std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Clock, std.tasks.Tasks } fails { ChromeError } {
+/// `destination`.
+pub fn crawl(options: Options, source: str, destination: str) -> Crawled
+    needs { std.sys.Process, std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Clock, std.tasks.Tasks } {
     let c = Crawl {
         options: options.clone(),
         source: source.clone(),
         destination: destination.clone(),
         base: "http://localhost:${options.port}",
         pending: Map.new(),
+        keys: Set.new(),
         cores: std.tasks.Tasks.width().to_f64(),
         load: std.tasks.Tasks.width().to_f64(),
         used: Map.new(),
@@ -553,6 +630,14 @@ pub fn crawl(options: Options, source: str, destination: str) -> bool
         let slash = if route.starts_with("/") { "" } else { "/" }
         c.enqueue("${c.base}${options.public_path}$slash$route")
     }
+    let ended = try c.go(options, destination)
+    let problem: Option<str> = if ended is .Err(e) { .Some(e.message.clone()) } else { .None }
+    Crawled { well: problem is .None && !c.failed, saved: c.saved > 0, problem }
+}
+
+/// Starts Chrome, saves the pages and writes the push manifest.
+priv fn Crawl.go(mut c: Crawl, options: Options, destination: str)
+    needs { std.sys.Process, std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Clock } fails { ChromeError } {
     let chrome = Chrome.launch(find_chrome(options.browser_path)?, options)?
     let ended = try c.run(mut chrome)
     Chrome.close(move chrome)
@@ -563,5 +648,4 @@ pub fn crawl(options: Options, source: str, destination: str) -> bool
             std.sys.IoError { .. } => fail ChromeError { message: "could not write $file" }
         }
     }
-    !c.failed
 }

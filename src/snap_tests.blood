@@ -273,8 +273,75 @@ test "snap: a taken port gives way to a free one, unless the settings name it" {
         o.browser_args = ["--no-sandbox"]
         o.port_chosen = true
         assert (try snap(tmp.path(), o)) is .Err(_)
-        std.sys.Fs.remove("${tmp.path()}/build/200.html")?
+        // The run that did not start leaves nothing in the way of the next one.
         o.port_chosen = false
         assert snap(tmp.path(), o)?
+    }
+}
+
+test "snap: every address of the app gets its own page, once" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        // One page at a time, so that a page that is done twice would load what was saved before.
+        let r = run_example("addresses", "{\"publicPath\":\"/app\",\"concurrency\":1}")?
+        assert r.well
+        // Not `/`, which is another site's and not the app's home page, and not the feed.
+        assert r.files == ["/404.html", "/a/index.html", "/fr/index.html", "/index.html", "/tag/100%/index.html", "/tag/CI/CD/index.html"]
+        assert r.text("/index.html").contains("shown at /app/;")
+        assert r.text("/tag/CI/CD/index.html").contains("shown at /app/tag/CI%2FCD;")
+        assert r.text("/tag/100%/index.html").contains("shown at /app/tag/100%;")
+        for file in r.files { assert std.text.count(r.text(file), "shown at /") == 1 }
+    }
+}
+
+test "snap: an address and its encoded form are one page" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let r = run_example("addresses", "{\"publicPath\":\"/app\",\"concurrency\":1,\"include\":[\"/café/\"]}")?
+        assert std.text.count(r.text("/café/index.html"), "shown at /") == 1
+    }
+}
+
+test "snap: a page that leaves while an element is waited for" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let r = run_example("leaves", "{\"waitFor\":\"#ready\",\"crawl\":false}")?
+        assert r.well && r.files == ["/index.html", "/next/index.html"]
+        for file in r.files { assert r.text(file).contains("<p id=\"ready\">here</p>") }
+    }
+}
+
+test "snap: imported stylesheets are inlined in their place" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let html = run_example("css-import", "{\"inlineCss\":true}")?.text("/index.html")
+        let imports = "@import url(\"https://fonts.invalid/css2?family=A:wght@400;700&display=swap\");"
+        assert html.contains("<style type=\"text/css\">${imports}p{color:red}")
+        assert html.contains("p{padding:1px}p{color:green;background:url(/css/deep/bg.png)}")
+        assert html.contains("@media (min-width: 1px){@supports (display: grid){@layer base{p{padding:1px}}}}p{margin:0}</style>")
+        assert !html.contains("<link")
+    }
+}
+
+test "snap: used CSS with a pseudo-element's name in a class" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let html = run_example("css-escapes", "{\"inlineCss\":true}")?.text("/index.html")
+        assert html.contains(r".dark\:placeholder-gray::placeholder{") && html.contains(r".hover\:ring:hover{")
+        assert html.contains("input:placeholder-shown{") && !html.contains("unused")
+    }
+}
+
+test "snap: a run that saved nothing can be run again" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let tmp = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        copy_tree("tests/examples/one-page", "${tmp.path()}/build")?
+        let o = Options.default()
+        o.port = free_port()?
+        o.browser_args = ["--no-sandbox"]
+        o.browser_path = .Some("${tmp.path()}/no-chrome")
+        assert (try snap(tmp.path(), o)) is .Err(_)
+        assert !(std.sys.Fs.exists("${tmp.path()}/build/200.html") ?? true)
+        o.browser_path = .None
+        assert snap(tmp.path(), o)?
+        // Now there are saved pages, and a third run would break them.
+        assert (try snap(tmp.path(), o)) is .Err(_)
+        assert std.sys.Fs.exists("${tmp.path()}/build/200.html") ?? false
     }
 }
