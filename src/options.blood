@@ -9,6 +9,10 @@ pub enum SaveAs { Html, Png, Jpeg }
 @derive(Copy, Eq, Show)
 pub enum ChunksFix { Off, Cra1, Cra2, Parcel }
 
+/// When a page counts as loaded, by Puppeteer's names.
+@derive(Copy, Eq, Show)
+pub enum WaitUntil { DomContentLoaded, Load, NetworkIdle2, NetworkIdle0 }
+
 @derive(Eq, Show)
 pub enum WaitFor {
     Nothing
@@ -32,7 +36,8 @@ pub struct Options {
     pub destination: str = "build"
     /// Pages that load or are read at once.
     pub concurrency: u64 = 4
-    /// Pages open at once, with those that only wait. A `concurrency` in the settings limits both.
+    /// Pages open at once, with those that only wait. Without `maxOpenPages` in the settings, a
+    /// `concurrency` there limits both.
     pub open_pages: u64 = 12
     pub include: Vec<str>
     pub user_agent: str = "ReactSnap"
@@ -57,6 +62,7 @@ pub struct Options {
     pub save_as: SaveAs = .Html
     pub crawl: bool = true
     pub wait_for: WaitFor = .Nothing
+    pub wait_until: WaitUntil = .NetworkIdle0
     pub external_server: bool = false
     pub remove_style_tags: bool = false
     pub preload_images: bool = false
@@ -238,6 +244,10 @@ priv fn read_option(mut o: Options, key: str, v: std.json.Value, mut warnings: V
             if o.concurrency == 0 { fail wants(key, "at least 1") }
             o.open_pages = o.concurrency
         }
+        // Applied after `concurrency`, whatever their order.
+        "maxOpenPages" => {
+            if read_count(v, key)? == 0 { fail wants(key, "at least 1") }
+        }
         "include" => o.include = read_strs(v, key)?
         "userAgent" => o.user_agent = read_str(v, key)?
         "headless" => o.headless = js_truthy(v)
@@ -272,6 +282,13 @@ priv fn read_option(mut o: Options, key: str, v: std.json.Value, mut warnings: V
         }
         "crawl" => o.crawl = js_truthy(v)
         "waitFor" => o.wait_for = read_wait_for(v)?
+        "waitUntil" => o.wait_until = match v.as_str() ?? "" {
+            "domcontentloaded" => .DomContentLoaded
+            "load" => .Load
+            "networkidle2" => .NetworkIdle2
+            "networkidle0" => .NetworkIdle0
+            _ => fail wants(key, "domcontentloaded, load, networkidle2 or networkidle0")
+        }
         "externalServer" => o.external_server = js_truthy(v)
         "removeStyleTags" => o.remove_style_tags = js_truthy(v)
         "preloadImages" => o.preload_images = js_truthy(v)
@@ -286,6 +303,80 @@ priv fn read_option(mut o: Options, key: str, v: std.json.Value, mut warnings: V
         }
         _ => warnings.push("unknown option $key")
     }
+}
+
+/// The value that the text of a workflow input stands for. Every input is text, so what it means
+/// depends on the setting.
+priv fn input_value(key: str, text: str) -> std.json.Value fails { BadOptions } {
+    let plain = std.json.Value.parse("\"\"") ?? .Null
+    match key {
+        "include" | "puppeteerArgs" | "ignoreForPreload" => {
+            if text.starts_with("[") { return std.json.Value.parse(text) catch { _ => fail wants(key, "a JSON array, or one item on each line") } }
+            let items: Vec<str> = []
+            for line in text.lines() {
+                let item = line.trim()
+                if !item.is_empty() { items.push(item.clone()) }
+            }
+            std.json.Value.parse(std.json.encode(items)) ?? plain
+        }
+        "source" | "destination" | "userAgent" | "publicPath" | "saveAs" | "waitUntil" | "puppeteerExecutablePath" => {
+            std.json.Value.parse(std.json.encode(text)) ?? plain
+        }
+        "waitFor" | "fixWebpackChunksIssue" => {
+            // A number, `false`, or else a selector or a name.
+            std.json.Value.parse(text) ?? (std.json.Value.parse(std.json.encode(text)) ?? plain)
+        }
+        "viewport" | "minifyHtml" | "puppeteer" => {
+            let value = std.json.Value.parse(text) catch { _ => fail wants(key, "a JSON object") }
+            if !(value is .Object { .. } | .Bool(_)) { fail wants(key, "a JSON object") }
+            value
+        }
+        "port" | "concurrency" | "maxOpenPages" => std.json.Value.parse(text) catch { _ => fail wants(key, "a whole number") }
+        _ => {
+            // Text such as `no` must not count as true.
+            if text != "true" && text != "false" { fail wants(key, "true or false") }
+            std.json.Value.parse(text) ?? plain
+        }
+    }
+}
+
+/// Puts the inputs of the GitHub Action, a JSON object of texts, over the `reactSnap` settings in
+/// a `package.json`. Empty inputs are not given. The inputs that are no settings are left out.
+pub fn with_inputs(package_json: str, inputs: str) -> str fails { BadOptions } {
+    let given = std.json.Value.parse(inputs) catch { _ => fail BadOptions { message: "the inputs of the action are not valid JSON" } }
+    let package = std.json.Value.parse(package_json) catch { _ => fail BadOptions { message: "package.json is not valid JSON" } }
+    let snap = std.json.object()
+    let set: Vec<(str, std.json.Value)> = []
+    if given is .Object { keys, .. } {
+        for i in 0..keys.len() {
+            let key = keys.get(i).clone()
+            if key == "working-directory" || key == "chrome-path" { continue }
+            let text = (if given.get_view(key) is .Some(v) { v.as_str() ?? "" } else { "" }).trim()
+            if !text.is_empty() { set.push((key, input_value(key, text)?)) }
+        }
+    }
+    if set.is_empty() { return package_json.clone() }
+    if package.get_view("reactSnap") is .Some(old) {
+        if old is .Object { keys, .. } {
+            for i in 0..keys.len() {
+                let key = keys.get(i).clone()
+                let replaced = false
+                for entry in set { if entry.0 == key { replaced = true } }
+                if !replaced && old.get_view(key) is .Some(v) { snap.push(key, v) }
+            }
+        }
+    }
+    for entry in set { snap.push(entry.0, entry.1) }
+    let out = std.json.object()
+    if package is .Object { keys, .. } {
+        for i in 0..keys.len() {
+            let key = keys.get(i).clone()
+            if key == "reactSnap" { continue }
+            if package.get_view(key) is .Some(v) { out.push(key, v) }
+        }
+    }
+    out.push("reactSnap", std.json.ObjectBuilder.finish(move snap))
+    std.json.ObjectBuilder.finish(move out).encode()
 }
 
 /// Reads the `reactSnap` settings of a `package.json`. `public_url` is the `PUBLIC_URL`
@@ -314,6 +405,10 @@ pub fn read_settings(package_json: str, public_url: Option<str>) -> Settings fai
             }
         } else {
             fail wants("reactSnap", "an object")
+        }
+        if snap.get_view("maxOpenPages") is .Some(most) {
+            o.open_pages = read_count(most, "maxOpenPages")?
+            if o.concurrency > o.open_pages { o.concurrency = o.open_pages }
         }
         if snap.get_view("minifyCss") is .Some(css) {
             if !js_truthy(css) && o.minify_html is .Some(m) {

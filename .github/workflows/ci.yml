@@ -20,6 +20,7 @@ jobs:
         run: |
           scripts/install-blood.sh
           echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
+      - run: tests/action-inputs.sh
       - run: blood check
       - run: blood test
 
@@ -42,3 +43,25 @@ jobs:
           for page in index.html 200.html 404.html {1,2,3,4,5}/index.html; do
             test -s "site/build/$page" || { echo "$page is missing"; exit 1; }
           done
+      - name: Make a site without a package.json
+        run: |
+          mkdir other
+          cp -r tests/examples/many-pages other/public
+      - uses: ./
+        with:
+          working-directory: other
+          source: public
+          destination: out
+          include: |
+            /1
+            /2
+          crawl: false
+          waitFor: body
+          maxOpenPages: 6
+          viewport: '{"width": 700, "height": 500}'
+          puppeteerArgs: |
+            --no-sandbox
+            --disable-gpu
+      - name: Check that the inputs were used
+        run: |
+          test "$(cd other/out && find . -name '*.html' | sort | xargs)" = "./1/index.html ./2/index.html ./200.html"

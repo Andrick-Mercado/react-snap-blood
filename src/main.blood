@@ -1,7 +1,7 @@
 /// The command line: prerenders the site that `package.json` in the current directory describes.
 namespace react_snap
 
-pub const VERSION: str = "0.1.1"
+pub const VERSION: str = "0.2.0"
 
 priv const HELP: str = "Prerenders a single-page app into static HTML with headless Chrome.
 
@@ -12,6 +12,8 @@ object in that file, with the same names and defaults as the original react-snap
 
 Environment:
   PUPPETEER_EXECUTABLE_PATH  the Chrome to use, when it is not the installed one
+  REACT_SNAP_INPUTS          settings as a JSON object of texts, which go before package.json's;
+                             the GitHub Action passes its inputs this way
   PUBLIC_URL                 the path the site is served under; goes before \"homepage\"
 "
 
@@ -68,7 +70,12 @@ priv fn run_here() -> bool
     needs { std.sys.Process, std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Clock, std.sys.Net, std.sys.Poll, std.tasks.Tasks }
     fails { SnapError } {
     let root = std.sys.Fs.resolve(".") catch { std.sys.IoError { .. } => fail SnapError { message: "the current directory is gone" } }
-    let text = std.sys.Fs.read_text("$root/package.json") catch { _ => fail SnapError { message: "there is no readable package.json in $root" } }
+    let inputs = std.sys.Env.var_non_empty("REACT_SNAP_INPUTS")
+    let found = std.sys.Fs.read_text("$root/package.json") ?? ""
+    let text = if inputs is .Some(given) {
+        with_inputs(if found.is_empty() { "{}" } else { found }, given) catch { e => fail SnapError { message: e.message } }
+    } else { found }
+    if text.is_empty() || (found.is_empty() && text == "{}") { fail SnapError { message: "there is no readable package.json in $root" } }
     let settings = read_settings(text, std.sys.Env.var("PUBLIC_URL")) catch { e => fail SnapError { message: e.message } }
     for warning in settings.warnings { say("⚠️  $warning") }
     snap(root, settings.options)?

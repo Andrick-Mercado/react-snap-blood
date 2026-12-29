@@ -57,3 +57,37 @@ test "options: a concurrency limits the open pages too" {
     let o = read(r#"{"reactSnap": {"concurrency": 1}}"#)?
     assert o.concurrency == 1 && o.open_pages == 1
 }
+
+test "options: the open pages have a limit of their own" {
+    let o = read(r#"{"reactSnap": {"maxOpenPages": 20, "concurrency": 6}}"#)?
+    assert o.concurrency == 6 && o.open_pages == 20
+    let few = read(r#"{"reactSnap": {"maxOpenPages": 2}}"#)?
+    assert few.concurrency == 2 && few.open_pages == 2
+    assert refused(r#"{"reactSnap": {"maxOpenPages": 0}}"#)
+}
+
+test "options: when a page counts as loaded" {
+    assert read("{}")?.wait_until == .NetworkIdle0
+    assert read(r#"{"reactSnap": {"waitUntil": "load"}}"#)?.wait_until == .Load
+    assert refused(r#"{"reactSnap": {"waitUntil": "idle"}}"#)
+}
+
+priv fn read_both(package: str, inputs: str) -> Options fails { BadOptions } { read(with_inputs(package, inputs)?)? }
+
+test "options: the action's inputs go before package.json" {
+    let package = r#"{"homepage": "/app", "reactSnap": {"source": "a", "waitFor": 6000, "crawl": false}}"#
+    let none = r#"{"working-directory": "x", "chrome-path": "", "waitFor": ""}"#
+    assert read_both(package, none)? == read(package)?
+    let o = read_both(package, r##"{"waitFor": "#ready", "include": "/\n  /b,c \n\n", "viewport": "{\"width\": 700}", "inlineCss": "true"}"##)?
+    assert o.source == "a" && o.destination == "a" && !o.crawl && o.public_path == "/app"
+    assert o.wait_for == .Selector("#ready") && o.include == ["/", "/b,c"] && o.inline_css
+    assert o.viewport == .Some(Viewport { width: 700 })
+    assert read_both("{}", r#"{"waitFor": "250"}"#)?.wait_for == .Millis(250)
+    assert read_both("{}", r#"{"include": "[\"/a\"]", "minifyHtml": "false"}"#)?.minify_html == .None
+}
+
+test "options: an input that cannot be read is refused" {
+    for inputs in [r#"{"crawl": "no"}"#, r#"{"viewport": "700"}"#, r#"{"concurrency": "many"}"#, "["] {
+        assert (try with_inputs("{}", inputs)) is .Err(_)
+    }
+}

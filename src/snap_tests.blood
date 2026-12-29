@@ -244,3 +244,10 @@ test "snap: waits for a time, or for an element" {
         assert run_example("late", "{\"waitFor\":\"#late\"}")?.text("/index.html").contains(late)
     }
 }
+
+test "snap: pages that only have to load" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let r = run_example("many-pages", r#"{"waitUntil": "load", "waitFor": "body", "maxOpenPages": 2}"#)?
+        assert r.well && r.files.len() == run_example("many-pages", "{}")?.files.len()
+    }
+}
