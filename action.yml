@@ -32,7 +32,7 @@ inputs:
   waitFor:
     description: 'Extra milliseconds to wait after that, or a CSS selector to wait for.'
   port:
-    description: 'Port of the built-in server. Default: 45678.'
+    description: 'Port of the built-in server. Default: 45678, or a free one when that is taken.'
   externalServer:
     description: 'Use a server you run on that port. Default: false.'
   publicPath:
