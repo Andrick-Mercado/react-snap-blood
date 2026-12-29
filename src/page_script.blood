@@ -42,8 +42,12 @@ priv const PAGE_SCRIPT: str = r#"async job => {
   if (job.inlineCss) {
     // CSS moves from its own file into the page, so its relative addresses have to be resolved.
     const rebase = (css, from) => css.replace(/url\(\s*(["']?)(?!["']|data:|blob:|#)(.*?)\1\s*\)/gi, (whole, quote, target) => {
-      try { return "url(" + quote + route(new URL(target, from).href) + quote + ")"; } catch (e) { return whole; }
+      try {
+        const address = route(new URL(target, from).href);
+        return /^[\w\/.:%?&=#~+-]+$/.test(address) ? "url(" + address + ")" : "url(" + JSON.stringify(address) + ")";
+      } catch (e) { return whole; }
     });
+    const squeezed = css => css.replace(/\/\*[^]*?\*\//g, "").replace(/\s+/g, " ").replace(/ ?([{}:;,>]) ?/g, "$1").length;
     const dynamic = /::?(?:before|after|first-line|first-letter|placeholder|selection|backdrop|marker|file-selector-button|cue|part\([^)]*\)|-(?:webkit|moz|ms)-[\w-]+)(?:\([^)]*\))?|:(?:hover|focus-visible|focus-within|focus|active|visited|target|checked|disabled|enabled|invalid|valid|open|popover-open|autofill)(?![\w-])/gi;
     // Rules for a state the page is not in now, such as `:hover`, count when the element exists.
     const used = selector => {
@@ -73,7 +77,7 @@ priv const PAGE_SCRIPT: str = r#"async job => {
       let small = sheets.map(sheet => sheet.critical).join("");
       small = small.replace(/@keyframes\s+([\w-]+)\s*\{(?:[^{}]*\{[^{}]*\})*[^{}]*\}/g, (rule, name) => small.split(name).length > 2 ? rule : "");
       const whole = sheets.map(sheet => sheet.text).join("\n");
-      const inlineAll = small.length * 2 >= whole.length;
+      const inlineAll = squeezed(small) * 2 >= squeezed(whole);
       const style = document.createElement("style");
       style.type = "text/css";
       style.textContent = inlineAll ? whole : small;

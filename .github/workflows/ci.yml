@@ -1,0 +1,44 @@
+name: CI
+
+on:
+  push:
+    branches: [ main ]
+  pull_request:
+  workflow_call:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    name: Test
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+      - name: Install Blood
+        run: |
+          scripts/install-blood.sh
+          echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
+      - run: blood check
+      - run: blood test
+
+  action:
+    name: Use as an action
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+      - name: Make a site
+        run: |
+          mkdir site
+          cp -r tests/examples/many-pages site/build
+          echo '{"reactSnap":{"puppeteerArgs":["--no-sandbox"]}}' > site/package.json
+      - uses: ./
+        with:
+          working-directory: site
+      - name: Check the pages
+        run: |
+          for page in index.html 200.html 404.html {1,2,3,4,5}/index.html; do
+            test -s "site/build/$page" || { echo "$page is missing"; exit 1; }
+          done

@@ -1,0 +1,246 @@
+/// Whole runs against a real Chrome. The sites in `tests/examples` and what is expected of them
+/// are react-snap's own (`tests/run.test.js`, Copyright (c) 2017 stereobooster, MIT).
+namespace react_snap
+
+/// What a run on a copy of an example left behind.
+priv struct Ran {
+    well: bool
+    /// The files that the run wrote, without `200.html`.
+    files: Vec<str>
+    /// Every file in the destination, with its content as text.
+    texts: Map<str, str>
+    /// `index.html` in the source directory.
+    source_index: str
+}
+
+priv fn copy_tree(from: str, to: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.make_dir_all(to)?
+    for entry in std.sys.Fs.list(from)? {
+        let a = std.path.join(from, entry.name)
+        let b = std.path.join(to, entry.name)
+        if entry.kind is .Dir { copy_tree(a, b)? } else { let _ = std.sys.Fs.copy_file(a, b)? }
+    }
+}
+
+/// Reads the files below `dir` into `r`, and notes which are not the same in `old`.
+priv fn Ran.collect(mut r: Ran, dir: str, old: str, at: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    for entry in std.sys.Fs.list("$dir$at")? {
+        let path = "$at/${entry.name}"
+        if entry.kind is .Dir {
+            r.collect(dir, old, path)?
+        } else {
+            let now = std.sys.Fs.read("$dir$path")?
+            r.texts.insert(path.clone(), std.text.from_utf8_lossy(now))
+            if path != "/200.html" && now != (std.sys.Fs.read("$old$path") ?? []) { r.files.push(path) }
+        }
+    }
+}
+
+priv fn free_port() -> u16 needs { std.sys.Net } fails { std.sys.IoError } {
+    let fd = http.listen_on(0x7f00_0001, 0)?
+    defer std.sys.Net.close_quiet(move fd)
+    std.sys.Net.local_port(fd)?
+}
+
+/// Runs on a copy of the example, with the `reactSnap` settings in `json`.
+priv fn run_example(example: str, json: str) -> Ran needs { std.sys.Host, std.tasks.Tasks } fails { std.sys.IoError, SnapError, BadOptions } {
+    let from = "tests/examples/$example"
+    let tmp = std.r#test.TempDir.new()?
+    defer std.r#test.TempDir.close_quiet(move tmp)
+    copy_tree(from, "${tmp.path()}/build")?
+    let o = read_settings("{\"reactSnap\":$json}", .None)?.options
+    o.port = free_port()?
+    o.browser_args = ["--no-sandbox"]
+    let well = snap(tmp.path(), o)?
+    let index = std.sys.Fs.read_text("${tmp.path()}/build/index.html") ?? ""
+    let r = Ran { well, files: [], texts: Map.new(), source_index: index }
+    r.collect("${tmp.path()}/${o.destination}", from, "")?
+    r
+}
+
+priv fn Ran.text(r: Ran, file: str) -> str { r.texts.get(file) ?? "" }
+
+test "snap: one page, and 200.html is the original" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let r = run_example("one-page", "{}")?
+        assert r.well
+        assert r.text("/index.html") == "<html lang=\"en\"><head><meta charset=\"utf-8\"></head><body><script>document.body.appendChild(document.createTextNode(\"test\"));</script>test</body></html>"
+        assert r.text("/200.html").len() == 170 && !r.text("/200.html").contains(">test<")
+    }
+}
+
+test "snap: pictures" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        for kind in ["png", "jpeg"] {
+            let r = run_example("one-page", "{\"saveAs\":\"$kind\"}")?
+            assert r.files == ["/index.$kind"]
+            assert r.text("/index.$kind").len() > 500
+        }
+    }
+}
+
+test "snap: a destination of its own" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let r = run_example("one-page", "{\"destination\":\"out\"}")?
+        assert r.files == ["/index.html"]
+        assert r.source_index == r.text("/200.html")
+    }
+}
+
+test "snap: follows links, and adds 404.html" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let r = run_example("many-pages", "{}")?
+        assert r.files == ["/1/index.html", "/2/index.html", "/3/index.html", "/4/index.html", "/404.html", "/5/index.html", "/index.html"]
+    }
+}
+
+test "snap: only the listed pages when crawling is off" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let r = run_example("many-pages", "{\"crawl\":false,\"include\":[\"/1\",\"/2/\",\"/3#test\",\"/4?test\"]}")?
+        assert r.files == ["/1/index.html", "/2/index.html", "/3/index.html", "/4/index.html"]
+    }
+}
+
+test "snap: inlines small CSS whole" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let html = run_example("other", "{\"inlineCss\":true,\"include\":[\"/with-small-css.html\"]}")?.text("/with-small-css.html")
+        // The original leaves `url(bg.png)`, which no longer leads to the picture.
+        assert html.contains("<style type=\"text/css\">div{background:url(/css/bg.png);height:10px}p{background:black}</style>")
+        assert !html.contains("small.css")
+    }
+}
+
+test "snap: inlines the used part of big CSS and loads the rest later" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let html = run_example("other", "{\"inlineCss\":true,\"include\":[\"/with-big-css.html\"]}")?.text("/with-big-css.html")
+        assert html.contains("<style type=\"text/css\">")
+        assert html.contains("<noscript><link href=\"/css/big.css\" rel=\"stylesheet\"></noscript>")
+        assert html.contains("<link href=\"/css/big.css\" rel=\"preload\" as=\"style\" onload=\"this.onload=null;this.rel='stylesheet'\">")
+    }
+}
+
+test "snap: a document without a body can be inlined" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let r = run_example("partial", "{\"inlineCss\":true}")?
+        assert r.well && !r.text("/index.html").contains("<style type=\"text/css\">")
+    }
+}
+
+test "snap: blob stylesheets go" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let html = run_example("other", "{\"include\":[\"/remove-blobs.html\"]}")?.text("/remove-blobs.html")
+        assert !html.is_empty() && !html.contains("href=\"blob:")
+    }
+}
+
+test "snap: the HTTP/2 push manifest" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let r = run_example("other", "{\"http2PushManifest\":true,\"include\":[\"/with-big-css.html\"]}")?
+        assert r.text("/http2-push-manifest.json") == "[{\"source\":\"/with-big-css.html\",\"headers\":[{\"key\":\"Link\",\"value\":\"</css/big.css>;rel=preload;as=style\"}]}]"
+        let none = run_example("other", "{\"http2PushManifest\":true,\"ignoreForPreload\":[\"big.css\"],\"include\":[\"/with-big-css.html\"]}")?
+        assert none.text("/http2-push-manifest.json") == "[]"
+    }
+}
+
+test "snap: rules added by script are saved, or all styles removed" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let html = run_example("other", "{\"include\":[\"/fix-insert-rule.html\"]}")?.text("/fix-insert-rule.html")
+        assert html.contains("<style id=\"css-in-js\">p{color:red}</style>")
+        let bare = run_example("other", "{\"removeStyleTags\":true,\"include\":[\"/fix-insert-rule.html\"]}")?.text("/fix-insert-rule.html")
+        assert !bare.is_empty() && !bare.contains("<style")
+    }
+}
+
+test "snap: scripts are removed or made async" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let html = run_example("other", "{\"removeScriptTags\":true,\"include\":[\"/with-script.html\"]}")?.text("/with-script.html")
+        assert !html.is_empty() && !html.contains("<script")
+        let later = run_example("other", "{\"asyncScriptTags\":true,\"include\":[\"/with-script.html\"]}")?.text("/with-script.html")
+        assert later.contains("<script async src=\"js/main.js\"></script>")
+    }
+}
+
+test "snap: preloads images" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let html = run_example("other", "{\"preloadImages\":true,\"include\":[\"/with-image.html\"]}")?.text("/with-image.html")
+        assert html.contains("<link as=\"image\" href=\"/css/bg.png\" rel=\"preload\">")
+    }
+}
+
+test "snap: a script error fails the run" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        assert !run_example("other", "{\"include\":[\"/with-script-error.html\"]}")?.well
+    }
+}
+
+test "snap: does not run twice on one build" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let refused: Option<Ran> = try run_example("processed", "{}")
+        assert refused is .None
+    }
+}
+
+test "snap: webpack chunks become preload links" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let html = run_example("cra", "{\"fixWebpackChunksIssue\":\"CRA1\"}")?.text("/index.html")
+        assert html.contains("<link as=\"script\" href=\"/static/js/main.42105999.js\" rel=\"preload\"><link as=\"script\" href=\"/static/js/0.35040230.chunk.js\" rel=\"preload\">")
+        assert html.contains("<script src=\"/static/js/main.42105999.js\"></script>")
+        assert !html.contains("<script src=\"/static/js/0.35040230.chunk.js\"></script>")
+    }
+}
+
+test "snap: links to files are not pages" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let r = run_example("other", "{\"include\":[\"/link-to-file.html\"]}")?
+        assert r.files.contains("/index.html") && !r.files.contains("/css/bg.png")
+    }
+}
+
+test "snap: the app's state and its form fields are saved" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let r = run_example("other", "{\"crawl\":false,\"include\":[\"/snap-save-state.html\",\"/form-elements.html\"]}")?
+        assert r.text("/snap-save-state.html").contains("window[\"json\"]=[\"\",1,true,null,{}];")
+        let form = r.text("/form-elements.html")
+        assert form.contains("<input checked name=\"radio\" type=\"radio\" value=\"radio1\">")
+        assert form.contains("<input checked name=\"checkbox\" type=\"checkbox\" value=\"checkbox1\">")
+        assert form.contains("<option selected value=\"option1\">")
+    }
+}
+
+test "snap: JSON answers are saved" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let html = run_example("other", "{\"cacheAjaxRequests\":true,\"include\":[\"/ajax-request.html\"]}")?.text("/ajax-request.html")
+        assert html.contains("window.snapStore={\"\\u002Fjs\\u002Ftest.json\":{\"test\":1}};")
+    }
+}
+
+test "snap: links to another port are left alone" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let r = run_example("other", "{\"include\":[\"/localhost-links-different-port.html\"]}")?
+        assert r.files == ["/localhost-links-different-port.html"]
+    }
+}
+
+test "snap: links in an SVG" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        assert run_example("other", "{\"include\":[\"/svg.html\"]}")?.files.len() == 3
+    }
+}
+
+test "snap: a redirect in the browser saves both pages" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let r = run_example("other", "{\"include\":[\"/history-push.html\"]}")?
+        assert r.files == ["/404.html", "/hello/index.html", "/history-push.html"]
+        let below = run_example("other", "{\"publicPath\":\"/other\",\"include\":[\"/history-push.html\",\"/history-push-more.html\"]}")?
+        assert below.files == ["/404.html", "/hello/index.html", "/history-push-more.html", "/history-push.html"]
+    }
+}
+
+test "snap: waits for a time, or for an element" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let late = "<p id=\"late\">here</p>"
+        assert !run_example("late", "{}")?.text("/index.html").contains(late)
+        assert run_example("late", "{\"waitFor\":2000}")?.text("/index.html").contains(late)
+        assert run_example("late", "{\"waitFor\":\"#late\"}")?.text("/index.html").contains(late)
+    }
+}

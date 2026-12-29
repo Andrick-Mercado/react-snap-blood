@@ -1,0 +1,32 @@
+name: react-snap-blood
+description: Prerender a single-page app into static HTML with headless Chrome. react-snap, rewritten in Blood.
+author: Andrick Mercado
+branding:
+  icon: camera
+  color: red
+
+inputs:
+  working-directory:
+    description: The directory of the package.json with the "reactSnap" settings.
+    default: .
+  chrome-path:
+    description: The Chrome to use. By default PUPPETEER_EXECUTABLE_PATH, or else the installed one.
+    default: ""
+
+runs:
+  using: composite
+  steps:
+    - name: Get react-snap
+      shell: bash
+      env:
+        ACTION_REF: ${{ github.action_ref }}
+      run: '"$GITHUB_ACTION_PATH/scripts/get-react-snap.sh" "$RUNNER_TEMP/react-snap-blood/react-snap" "$ACTION_REF"'
+
+    - name: Prerender
+      shell: bash
+      working-directory: ${{ inputs.working-directory }}
+      env:
+        CHROME_INPUT: ${{ inputs.chrome-path }}
+      run: |
+        if [ -n "$CHROME_INPUT" ]; then export PUPPETEER_EXECUTABLE_PATH="$CHROME_INPUT"; fi
+        "$RUNNER_TEMP/react-snap-blood/react-snap"

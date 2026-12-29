@@ -1,0 +1,131 @@
+# react-snap-blood
+
+Prerenders a single-page app into static HTML with headless Chrome. This is
+[react-snap](https://github.com/stereobooster/react-snap), rewritten in
+[Blood](https://github.com/anomalyco/blood).
+
+**All credit for the idea, the design and the settings goes to
+[stereobooster](https://github.com/stereobooster) and the
+[contributors of react-snap](https://github.com/stereobooster/react-snap/graphs/contributors).**
+This project ports their work, with their test suite, to a program without Node.js, Puppeteer
+or any npm package. It works with any framework, because it reads what the browser rendered.
+
+It starts the Chrome that is installed, opens your build, follows its links and saves each page
+as `index.html`. Your `reactSnap` settings work as they are.
+
+## Use it in GitHub Actions
+
+GitHub's Ubuntu runners have Chrome, so one step is enough:
+
+```yaml
+- name: Prerender
+  uses: Andrick-Mercado/react-snap-blood@v0.1.0
+  with:
+    working-directory: prerender   # where the package.json with "reactSnap" is
+```
+
+It takes the place of a step such as `run: npx --yes react-snap@1.23.0`.
+
+| Input | Default | |
+| --- | --- | --- |
+| `working-directory` | `.` | The directory of the `package.json` with the settings |
+| `chrome-path` | | The Chrome to use, when it is not the installed one or `PUPPETEER_EXECUTABLE_PATH` |
+
+At a release tag the action downloads that release's program and checks its SHA-256 sum. At a
+branch or a commit it installs Blood and builds the program first, which takes a little longer.
+
+## Use it on your computer
+
+Download `react-snap-linux-x64` from the
+[releases](https://github.com/Andrick-Mercado/react-snap-blood/releases), or build it:
+
+```sh
+scripts/install-blood.sh                    # needs Clang 16 or later
+~/.blood/bin/blood build --release -o react-snap
+```
+
+Then run `react-snap` in the directory of your `package.json`, after your build. It exits with 1
+when a page fails or a script on a page throws.
+
+## Settings
+
+Settings go in `package.json`, with react-snap's names and defaults:
+
+```json
+{
+  "reactSnap": {
+    "source": "build",
+    "include": ["/", "/about/"],
+    "waitFor": 1000,
+    "skipThirdPartyRequests": true,
+    "puppeteerArgs": ["--no-sandbox"]
+  }
+}
+```
+
+| Setting | Default | |
+| --- | --- | --- |
+| `source`, `destination` | `build`, same as `source` | Where the site is, and where pages are saved |
+| `include` | `["/"]` | Pages to start from |
+| `crawl` | `true` | Follow links |
+| `concurrency` | `4` | Pages at a time |
+| `port` | `45678` | Port of the built-in server |
+| `externalServer` | `false` | Use a server you run on that port |
+| `publicPath` | path of `homepage` | Path the site is served under. `PUBLIC_URL` goes before `homepage` |
+| `waitFor` | `false` | Extra milliseconds to wait, or a CSS selector to wait for |
+| `viewport` | 480 by 850 | `width`, `height`, `deviceScaleFactor`, `isMobile` |
+| `userAgent` | `ReactSnap` | |
+| `headless` | `true` | |
+| `puppeteerArgs` | `[]` | Arguments for Chrome |
+| `puppeteerExecutablePath` | | Chrome to use |
+| `puppeteerIgnoreHTTPSErrors` | `false` | |
+| `puppeteer.cache` | `true` | Use the browser's cache |
+| `saveAs` | `html` | Or `png`, `jpeg` |
+| `minifyHtml` | on | `false`, or html-minifier options |
+| `minifyCss` | on | `false` leaves CSS as it is |
+| `inlineCss` | `false` | Inline the CSS that the page uses |
+| `skipThirdPartyRequests` | `false` | Block requests to other sites |
+| `preconnectThirdParty` | `true` | Add `<link rel="preconnect">` for other sites |
+| `preloadImages` | `false` | Add `<link rel="preload">` for images |
+| `cacheAjaxRequests` | `false` | Save JSON responses in `window.snapStore` |
+| `http2PushManifest`, `ignoreForPreload` | `false`, `["service-worker.js"]` | Write `http2-push-manifest.json` |
+| `fixWebpackChunksIssue` | detected | `CRA1`, `CRA2`, `Parcel` or `false` |
+| `fixInsertRule` | `true` | Save CSS rules that scripts added |
+| `removeBlobs` | `true` | Remove `blob:` stylesheets |
+| `removeStyleTags`, `removeScriptTags`, `asyncScriptTags` | `false` | |
+
+`window.snapSaveState` works too, and `navigator.userAgent` is still `ReactSnap` while prerendering.
+
+## Differences from react-snap 1.23
+
+- It uses the current Chrome in its new headless mode, not the Chromium of an old Puppeteer.
+- `inlineCss` finds the used CSS itself, not with minimalcss. It corrects relative `url()`
+  addresses, and leaves out the loadCSS polyfill, which current browsers do not need.
+- Page errors show the browser's stack trace. `sourceMaps` has no effect.
+- `minifyHtml` covers the common html-minifier options. An option it does not know gives a
+  warning. Minified CSS keeps the order of its selectors and the form of its values.
+- Pages with percent-encoded addresses are saved under their decoded names, as servers expect.
+- The built-in server listens on this machine only, and knows newer types such as WebAssembly.
+
+## How it is built
+
+Everything is Blood except `src/page_script.blood`, which holds the JavaScript that runs inside
+each page: only a script can read or change a page's DOM.
+
+| File | |
+| --- | --- |
+| `src/main.blood` | The command line, and one whole run |
+| `src/options.blood` | Settings |
+| `src/server.blood` | The static file server |
+| `src/chrome.blood` | Starts Chrome and speaks the DevTools protocol over a pipe |
+| `src/crawler.blood`, `page.blood`, `routes.blood` | The queue, the state of a page, and addresses |
+| `src/html.blood`, `html_tokens.blood`, `css.blood` | The minifiers |
+
+`blood test` runs everything. `src/snap_tests.blood` is react-snap's own test suite and needs
+Chrome.
+
+## License
+
+[MIT](LICENSE), like react-snap, whose copyright notice is kept. The example sites in
+`tests/examples` are react-snap's. The HTML minifier follows the rules of
+[html-minifier](https://github.com/kangax/html-minifier) (MIT, Copyright (c) Juriy Zaytsev).
