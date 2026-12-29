@@ -30,7 +30,10 @@ pub struct Options {
     pub port: u16 = 45678
     pub source: str = "build"
     pub destination: str = "build"
+    /// Pages that load or are read at once.
     pub concurrency: u64 = 4
+    /// Pages open at once, with those that only wait. A `concurrency` in the settings limits both.
+    pub open_pages: u64 = 12
     pub include: Vec<str>
     pub user_agent: str = "ReactSnap"
     pub headless: bool = true
@@ -233,6 +236,7 @@ priv fn read_option(mut o: Options, key: str, v: std.json.Value, mut warnings: V
         "concurrency" => {
             o.concurrency = read_count(v, key)?
             if o.concurrency == 0 { fail wants(key, "at least 1") }
+            o.open_pages = o.concurrency
         }
         "include" => o.include = read_strs(v, key)?
         "userAgent" => o.user_agent = read_str(v, key)?

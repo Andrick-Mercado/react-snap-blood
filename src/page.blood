@@ -46,6 +46,10 @@ pub struct Page {
     session: str = ""
     /// Setup steps that Chrome has not answered yet.
     setup_left: u64 = 0
+    /// Whether the page's own document has loaded with all it asked for.
+    loaded: bool = false
+    /// Since when the page only waits, or 0.
+    idle_since: u64 = 0
     /// Whether Chrome confirmed the navigation. Events before that are about the blank page.
     navigated: bool = false
     /// The page's own document first, then its frames.
@@ -96,6 +100,9 @@ pub fn Page.lifecycle(mut p: Page, id: str, loader: str, name: str) {
     if name == "init" {
         p.frames[i].loader = loader.clone()
         p.frames[i].quiet = false
+        if i == 0 { p.loaded = false }
+    } else if name == "load" && i == 0 && p.navigated && p.frames[i].loader == loader {
+        p.loaded = true
     } else if name == "networkIdle" && p.frames[i].loader == loader {
         p.frames[i].quiet = true
     }
@@ -114,6 +121,16 @@ pub fn Page.is_quiet(p: Page) -> bool {
         if !frame.quiet { return false }
     }
     true
+}
+
+/// Whether the page only lets time pass: it runs its `waitFor`, or it has loaded, has no request
+/// on its way and waits for its half second of quiet. It may still compute.
+pub fn Page.only_waits(p: Page) -> bool {
+    match p.phase {
+        .Waiting { .. } => true
+        .Loading => p.loaded && p.requests.is_empty()
+        _ => false
+    }
 }
 
 priv fn is_image(route: str) -> bool {
@@ -191,6 +208,26 @@ test "page: quiet once its document and frames are" {
     assert !p.is_quiet()
     p.remove_frame("child")
     assert p.is_quiet()
+}
+
+test "page: only waits once it has loaded and asks for nothing" {
+    let p = Page.new(0, "/", 0)
+    p.phase = .Loading
+    p.lifecycle("main", "blank", "load")
+    assert !p.only_waits()
+    p.arrive("main", "doc")
+    p.lifecycle("main", "doc", "init")
+    p.requests.insert("1", "/data.json")
+    p.lifecycle("main", "doc", "load")
+    assert !p.only_waits()
+    let _ = p.requests.remove("1")
+    assert p.only_waits()
+    p.lifecycle("main", "next", "init")
+    assert !p.only_waits()
+    p.phase = .Waiting { until: 1 }
+    assert p.only_waits()
+    p.phase = .Scripting
+    assert !p.only_waits()
 }
 
 test "page: the push manifest" {
