@@ -19,7 +19,7 @@ GitHub's Ubuntu runners have Chrome, so one step is enough:
 
 ```yaml
 - name: Prerender
-  uses: Andrick-Mercado/react-snap-blood@main
+  uses: Andrick-Mercado/react-snap-blood@v0
   with:
     working-directory: prerender   # where the package.json with "reactSnap" is
 ```
@@ -31,9 +31,19 @@ It takes the place of a step such as `run: npx --yes react-snap@1.23.0`.
 | `working-directory` | `.` | The directory of the `package.json` with the settings |
 | `chrome-path` | | The Chrome to use, when it is not the installed one or `PUPPETEER_EXECUTABLE_PATH` |
 
-At `@main` or a commit, the action installs Blood and builds the program first, which takes about
-half a minute. At a release tag, such as `@v0.1.0`, it downloads that release's program and checks
-its SHA-256 sum.
+### Versions
+
+The part after `@` picks the version:
+
+| | |
+| --- | --- |
+| `@v0.1.0` | Exactly that release |
+| `@v0.1` | The newest 0.1 release, so fixes only |
+| `@v0` | The newest 0 release |
+| `@main`, or a commit | That code, built on each run, which takes about half a minute |
+
+With a version tag, the action downloads the release's program and checks its SHA-256 sum. All
+versions are on the [releases page](https://github.com/Andrick-Mercado/react-snap-blood/releases).
 
 ## Use it on your computer
 
@@ -124,6 +134,9 @@ each page: only a script can read or change a page's DOM.
 
 `blood test` runs everything. `src/snap_tests.blood` is react-snap's own test suite and needs
 Chrome.
+
+To release a version, set it in `package.blood` and `src/main.blood`, push to `main`, and run the
+[Release workflow](https://github.com/Andrick-Mercado/react-snap-blood/actions/workflows/release.yml).
 
 ## License
 

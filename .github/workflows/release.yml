@@ -1,12 +1,15 @@
 name: Release
 
 # Run by hand from the Actions tab. Publishes the Linux program under a new tag with the version
-# in src/main.blood, such as v0.1.0. Fails when that release is already there.
+# in package.blood and src/main.blood, such as v0.1.0, and then moves the tags v0.1 and v0 to it.
+# Fails when that release is already there.
 on:
   workflow_dispatch:
 
 permissions:
   contents: read
+
+concurrency: release
 
 jobs:
   test:
@@ -25,9 +28,21 @@ jobs:
         run: |
           scripts/get-react-snap.sh "$PWD/dist/react-snap-linux-x64"
           version=$(dist/react-snap-linux-x64 --version)
-          echo "TAG=v${version##* }" >> "$GITHUB_ENV"
+          version=${version##* }
+          grep -q "^ *version: \"$version\"$" package.blood || { echo "package.blood has another version than src/main.blood"; exit 1; }
+          echo "TAG=v$version" >> "$GITHUB_ENV"
           cd dist && sha256sum react-snap-linux-x64 > SHA256SUMS
       - name: Publish
         env:
           GH_TOKEN: ${{ github.token }}
         run: gh release create "$TAG" --target "$GITHUB_SHA" --generate-notes dist/react-snap-linux-x64 dist/SHA256SUMS
+      # Last, so that these tags never lead to a release without its program.
+      - name: Move the major and minor tags
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          refs="repos/$GITHUB_REPOSITORY/git/refs"
+          for tag in "${TAG%.*}" "${TAG%%.*}"; do
+            gh api -X PATCH "$refs/tags/$tag" -f sha="$GITHUB_SHA" -F force=true --silent ||
+              gh api "$refs" -f ref="refs/tags/$tag" -f sha="$GITHUB_SHA" --silent
+          done
