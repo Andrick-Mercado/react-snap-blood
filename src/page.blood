@@ -58,6 +58,8 @@ pub struct Page {
     frames: Vec<PageFrame> = []
     /// Requests on their way, by number, to name them when the page never settles.
     requests: Map<str, str>
+    /// The number of the last request for each frame's document.
+    frame_requests: Map<str, str>
     resources: Vec<PageResource> = []
     origins: Vec<str> = []
     /// Numbers of the JSON responses to keep, with their routes.
@@ -67,7 +69,7 @@ pub struct Page {
 }
 
 pub fn Page.new(number: u64, route: str, deadline: u64) -> Page {
-    Page { number, route: route.clone(), deadline, requests: Map.new(), ajax_wanted: Map.new() }
+    Page { number, route: route.clone(), deadline, requests: Map.new(), frame_requests: Map.new(), ajax_wanted: Map.new() }
 }
 
 priv fn frame_index(p: Page, id: str) -> Option<u64> {
@@ -111,8 +113,14 @@ pub fn Page.lifecycle(mut p: Page, id: str, loader: str, name: str) {
     }
 }
 
-pub fn Page.remove_frame(mut p: Page, id: str) {
+/// The frame `id` is gone, or `moved` to another process, as frames of other sites and sandboxed
+/// ones do. Chrome then tells this page nothing more about it, so it cannot be waited for. The
+/// original does not wait for such frames either. A frame that comes back starts over.
+pub fn Page.detach(mut p: Page, id: str, moved: bool) {
     if frame_index(p, id) is .Some(i) {
+        // The page's own document moves too, when it leaves the blank page.
+        if moved && i == 0 { return }
+        if p.frame_requests.remove(id) is .Some(request) { let _ = p.requests.remove(request) }
         let _ = try p.frames.remove(i)
     }
 }
@@ -209,8 +217,23 @@ test "page: quiet once its document and frames are" {
     assert p.is_quiet()
     p.lifecycle("child", "next", "init")
     assert !p.is_quiet()
-    p.remove_frame("child")
+    p.detach("child", false)
     assert p.is_quiet()
+}
+
+test "page: a frame in another process holds nothing up" {
+    let p = Page.new(0, "/", 0)
+    p.arrive("main", "doc")
+    p.lifecycle("main", "doc", "networkIdle")
+    p.lifecycle("child", "inner", "init")
+    p.requests.insert("7", "https://b.test/")
+    p.frame_requests.insert("child", "7")
+    p.detach("main", true)
+    assert !p.is_quiet() && !p.requests.is_empty()
+    p.detach("child", true)
+    assert p.is_quiet() && p.requests.is_empty()
+    p.lifecycle("child", "next", "init")
+    assert !p.is_quiet()
 }
 
 test "page: only waits once it has loaded and asks for nothing" {

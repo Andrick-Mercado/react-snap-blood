@@ -1,0 +1,17 @@
+<!DOCTYPE html>
+<html lang="en">
+<head><meta charset="utf-8"><title>Frames</title></head>
+<body>
+  <iframe sandbox="allow-scripts" srcdoc="<p>A sandboxed frame</p>"></iframe>
+  <script>
+    // The same server under another name counts as another site. The second frame moves there late.
+    const other = "http://127.0.0.1:" + location.port + "/inner.html";
+    for (const src of [other, "/inner.html"]) {
+      const frame = document.createElement("iframe");
+      frame.src = src;
+      document.body.append(frame);
+      if (src !== other) setTimeout(() => { frame.src = other; }, 200);
+    }
+  </script>
+</body>
+</html>
