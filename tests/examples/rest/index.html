@@ -1,0 +1,26 @@
+<!doctype html>
+<html lang="en">
+  <head><meta charset="utf-8"><title>Late content</title></head>
+  <body>
+    <script>
+      // What each address adds late, by a different way for a page to come back to work.
+      const done = () => { const p = document.createElement("p"); p.id = "done"; p.textContent = "all here"; document.body.append(p); };
+      const wait = ms => new Promise(resolve => setTimeout(resolve, ms));
+      const ways = {
+        timer: () => setTimeout(done, 600),
+        timers: async () => { for (let i = 0; i < 5; i++) await wait(100); done(); },
+        interval: () => { let n = 0; const id = setInterval(() => { if (++n === 4) { clearInterval(id); done(); } }, 120); },
+        fetch: async () => { for (let i = 0; i < 3; i++) { await (await fetch("/data.json?" + i)).json(); await wait(150); } done(); },
+        frames: () => { let n = 0; const step = () => ++n < 20 ? requestAnimationFrame(step) : done(); step(); },
+        idle: () => requestIdleCallback(() => setTimeout(done, 250)),
+        task: () => scheduler.postTask(done, { delay: 300 }),
+        worker: () => { new Worker(URL.createObjectURL(new Blob(["setTimeout(() => postMessage(1), 200)"]))).onmessage = done; },
+        animation: () => { document.body.animate([{ opacity: 0.5 }, { opacity: 1 }], 350).onfinish = done; },
+        frame: () => { const frame = document.createElement("iframe"); frame.srcdoc = "<script>setTimeout(() => parent.done(), 300)<\/script>"; window.done = done; document.body.append(frame); },
+        natives: () => { if (setTimeout.name === "setTimeout" && /native code/.test(setTimeout) && !Object.keys(window).some(key => /react-snap/.test(key))) done(); },
+      };
+      const way = location.pathname.split("/")[1];
+      if (ways[way]) ways[way]();
+    </script>
+  </body>
+</html>

@@ -345,3 +345,15 @@ test "snap: a run that saved nothing can be run again" {
         assert std.sys.Fs.exists("${tmp.path()}/build/200.html") ?? false
     }
 }
+
+test "snap: a page that is not at rest yet is waited for" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let ways: Vec<str> = ["timer", "timers", "interval", "fetch", "frames", "idle", "task", "worker", "animation", "frame", "natives"]
+        let include = std.text.join(ways.map({ way => "\"/$way\"" }), ",")
+        let r = run_example("rest", "{\"crawl\":false,\"include\":[$include]}")?
+        assert r.well
+        let missing = ways.filter({ way => !r.text("/$way/index.html").contains("all here</p>") })
+        assert missing.is_empty()
+        assert run_example("rest", r#"{"crawl":false,"detectRest":false,"include":["/natives"]}"#)?.well
+    }
+}

@@ -91,3 +91,8 @@ test "options: an input that cannot be read is refused" {
         assert (try with_inputs("{}", inputs)) is .Err(_)
     }
 }
+
+test "options: detectRest is on unless it is turned off" {
+    assert read("{}")?.detect_rest
+    assert !read(r#"{"reactSnap": {"detectRest": false}}"#)?.detect_rest
+}
