@@ -13,16 +13,17 @@ jobs:
         n: [1, 2, 3, 4, 5, 6, 7, 8, 9]
     steps:
       - uses: actions/checkout@v7
+        with: { ref: main }
       - uses: actions/checkout@v7
         with: { repository: Andrick-Mercado/Andrick-Mercado.github.io, ref: deployment-branch, path: published }
       - uses: actions/checkout@v7
         with: { repository: Andrick-Mercado/Andrick-Mercado.github.io, path: site, sparse-checkout: prerender }
-      - run: bench/unprerender.sh published site/prerender/package.json "$PWD/portfolio"; sleep 0; fincore /opt/google/chrome/chrome; cat /tmp/ahead-* || true; cat /proc/diskstats | grep 'sda '; echo "T0=$(date +%s%3N)" >> $GITHUB_ENV
+      - run: bench/unprerender.sh published site/prerender/package.json "$PWD/portfolio"; echo "T0=$(date +%s%3N)" >> $GITHUB_ENV
       - uses: Andrick-Mercado/react-snap-blood@v0.3.0
         with: { working-directory: portfolio }
       - run: |
-          echo "RESULT old $(( $(date +%s%3N) - T0 )) read $(cat /tmp/ahead-read || true) T0 $T0"; cat /proc/diskstats | grep 'sda '
-          cd portfolio; rm -rf output; ../bench/unprerender.sh ../published ../site/prerender/package.json /tmp/again; cd /tmp/again; t=$(date +%s%3N); B=$(ls $RUNNER_TEMP/react-snap-blood/react-snap $RUNNER_TEMP/react-snap-blood/*/react-snap 2>/dev/null | head -1); $B > /dev/null; echo "RESULT old-again $(( $(date +%s%3N) - t ))"
+          echo "RESULT old $(( $(date +%s%3N) - T0 ))"
+          cd portfolio/output/wwwroot; find . -name '*.html' | wc -l
   new:
     runs-on: ubuntu-latest
     strategy:
@@ -31,13 +32,14 @@ jobs:
         n: [1, 2, 3, 4, 5, 6, 7, 8, 9]
     steps:
       - uses: actions/checkout@v7
+        with: { ref: main }
       - uses: actions/checkout@v7
         with: { repository: Andrick-Mercado/Andrick-Mercado.github.io, ref: deployment-branch, path: published }
       - uses: actions/checkout@v7
         with: { repository: Andrick-Mercado/Andrick-Mercado.github.io, path: site, sparse-checkout: prerender }
-      - run: bench/unprerender.sh published site/prerender/package.json "$PWD/portfolio"; sleep 0; fincore /opt/google/chrome/chrome; cat /tmp/ahead-* || true; cat /proc/diskstats | grep 'sda '; echo "T0=$(date +%s%3N)" >> $GITHUB_ENV
+      - run: bench/unprerender.sh published site/prerender/package.json "$PWD/portfolio"; echo "T0=$(date +%s%3N)" >> $GITHUB_ENV
       - uses: Andrick-Mercado/react-snap-blood@andrick/cold-start-test
         with: { working-directory: portfolio }
       - run: |
-          echo "RESULT new $(( $(date +%s%3N) - T0 )) read $(cat /tmp/ahead-read || true) T0 $T0"; cat /proc/diskstats | grep 'sda '
-          cd portfolio; rm -rf output; ../bench/unprerender.sh ../published ../site/prerender/package.json /tmp/again; cd /tmp/again; t=$(date +%s%3N); B=$(ls $RUNNER_TEMP/react-snap-blood/react-snap $RUNNER_TEMP/react-snap-blood/*/react-snap 2>/dev/null | head -1); $B > /dev/null; echo "RESULT new-again $(( $(date +%s%3N) - t ))"
+          echo "RESULT new $(( $(date +%s%3N) - T0 ))"
+          cd portfolio/output/wwwroot; find . -name '*.html' | wc -l
