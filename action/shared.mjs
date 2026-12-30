@@ -21,7 +21,7 @@ export function inputs() {
 }
 
 /// The version tag that the action is used at, or nothing.
-export const tag = () => /^v\d/.test(process.env.GITHUB_ACTION_REF || "") ? process.env.GITHUB_ACTION_REF : "";
+export const tag = () => "v0.3.0";
 
 /// Starts reading ahead, which goes on when this script ends. With an `id`, that fetches the program too.
 export function readAhead(id = "") {

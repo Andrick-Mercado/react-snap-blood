@@ -10,23 +10,19 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        way: [none, chunks, halves]
-        n: [1, 2, 3, 4, 5, 6]
+        way: [old, new]
+        n: [1, 2, 3, 4, 5, 6, 7, 8]
     steps:
-      - uses: actions/checkout@v5
-      - name: Run
-        env:
-          WAY: ${{ matrix.way }}
-        run: |
-          now() { date +%s%3N; }
-          scripts/get-react-snap.sh /tmp/rs v0 >/dev/null
-          mkdir -p /tmp/s/build; cp tests/examples/one-page/* /tmp/s/build/; cd /tmp/s; echo '{"reactSnap":{}}' > package.json
-          C=/opt/google/chrome/chrome; S=$(( $(stat -c %s $C) / 1048576 + 1 ))
-          part() { dd if=$C of=/dev/null bs=1M skip=$1 count=$2 status=none; }
-          t0=$(now)
-          case $WAY in
-            chunks) for i in 0 1 2 3 4 5 6 7; do part $(( i * S / 8 )) $(( S / 8 + 1 )) & done; wait; echo "RESULT chunks read8 $(( $(now) - t0 ))";;
-            halves) part 0 $(( S / 2 )); a=$(( $(now) - t0 )); t=$(now); for i in 0 1 2 3; do part $(( S / 2 + i * S / 8 )) $(( S / 8 + 1 )) & done; wait; echo "RESULT halves seq $a par $(( $(now) - t ))";;
-          esac
-          t=$(now); /tmp/rs >/dev/null; r=$(( $(now) - t )); echo "RESULT $WAY run $r total $(( $(now) - t0 )) incache $(fincore -n -o RES $C | tr -d ' ')"
-          uptime; cat /sys/block/sda/queue/read_ahead_kb
+      - uses: actions/checkout@v7
+      - uses: actions/checkout@v7
+        with: { repository: Andrick-Mercado/Andrick-Mercado.github.io, ref: deployment-branch, path: published }
+      - uses: actions/checkout@v7
+        with: { repository: Andrick-Mercado/Andrick-Mercado.github.io, path: site, sparse-checkout: prerender }
+      - run: bench/unprerender.sh published site/prerender/package.json "$PWD/portfolio"; echo "T0=$(date +%s%3N)" >> $GITHUB_ENV
+      - if: matrix.way == 'old'
+        uses: Andrick-Mercado/react-snap-blood@v0.3.0
+        with: { working-directory: portfolio }
+      - if: matrix.way == 'new'
+        uses: Andrick-Mercado/react-snap-blood@andrick/cold-start-test
+        with: { working-directory: portfolio }
+      - run: echo "RESULT ${{ matrix.way }} $(( $(date +%s%3N) - T0 ))"
