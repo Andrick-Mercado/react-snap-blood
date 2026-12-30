@@ -50,4 +50,5 @@ async function readChrome() {
 }
 
 fetchProgram();
-readChrome().catch(() => {});
+const T0 = Date.now();
+readChrome().catch(e => writeFileSync("/tmp/ahead-err", String(e))).then(() => writeFileSync("/tmp/ahead-read", `${T0} ${Date.now()} ${Date.now() - T0}`));
