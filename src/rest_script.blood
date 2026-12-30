@@ -53,7 +53,7 @@ priv const WATCH_SCRIPT: str = r#"key => {
     apply(f, self, args) { notes.unknown = name; return apply(f, self, args); },
     construct(f, args, target) { notes.unknown = name; return construct(f, args, target); },
   });
-  for (const name of ["Worker", "SharedWorker", "WebSocket", "WebSocketStream", "WebTransport", "EventSource", "RTCPeerConnection", "BroadcastChannel", "AudioContext", "OfflineAudioContext", "webkitAudioContext", "Notification"]) unknown(window, name);
+  for (const name of ["Worker", "SharedWorker", "WebSocket", "WebSocketStream", "WebTransport", "EventSource", "RTCPeerConnection", "BroadcastChannel", "AudioContext", "OfflineAudioContext", "webkitAudioContext", "Notification", "open"]) unknown(window, name);
   const promises = {
     HTMLImageElement: ["decode"], Blob: ["text", "arrayBuffer", "bytes"], StorageManager: ["estimate", "persist", "persisted"], Permissions: ["query"], MediaDevices: ["enumerateDevices"],
     ServiceWorkerContainer: ["getRegistration", "getRegistrations"], Scheduler: ["postTask"], CSSStyleSheet: ["replace"], FontFace: ["load"], FontFaceSet: ["load"], HTMLMediaElement: ["play"],

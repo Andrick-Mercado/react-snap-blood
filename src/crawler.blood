@@ -175,8 +175,11 @@ priv fn Crawl.open_next(mut c: Crawl, mut chrome: Chrome) needs { std.sys.Proces
         .NetworkIdle0 => "networkIdle"
     }
     c.pages.push(page)
-    // A window of its own keeps the page visible, so its animation frames run.
-    let _ = c.ask(mut chrome, c.pages.len() - 1, .Target, "Target.createTarget", "{\"url\":\"about:blank\",\"newWindow\":true}")?
+    // A tab in the background costs Chrome a third of a window. It is visible all the same, with
+    // animation frames, because of the emulated focus. Only a page that takes its size from the
+    // window needs one of its own.
+    let place = if c.options.viewport is .Some(_) { "background" } else { "newWindow" }
+    let _ = c.ask(mut chrome, c.pages.len() - 1, .Target, "Target.createTarget", "{\"url\":\"about:blank\",\"$place\":true}")?
 }
 
 /// Asks Chrome what its processes have used, once the last answer is [[SAMPLE_NS]] old.
