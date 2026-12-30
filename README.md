@@ -47,8 +47,8 @@ The part after `@` picks the version:
 
 | | |
 | --- | --- |
-| `@v0.2.3` | Exactly that release |
-| `@v0.2` | The newest 0.2 release, so fixes only |
+| `@v0.3.0` | Exactly that release |
+| `@v0.3` | The newest 0.3 release, so fixes only |
 | `@v0` | The newest 0 release |
 | `@main`, or a commit | That code, built on each run, which takes about half a minute |
 
@@ -92,6 +92,7 @@ react-snap's names and defaults:
 | `crawl` | `true` | Follow links |
 | `concurrency` | `4` | Pages that load at a time. Set without `maxOpenPages`, it limits the open pages too |
 | `maxOpenPages` | `12` | Pages open at a time: one that only waits makes room for another if a processor is idle |
+| `detectRest` | `true` | Save a page as soon as it has nothing left to do, before the waits of `waitUntil` and a number in `waitFor` are over |
 | `waitUntil` | `networkidle0` | When a page counts as loaded, by Puppeteer's names: no requests for half a second, or `networkidle2`, `load`, `domcontentloaded` |
 | `port` | `45678` | Port of the built-in server. When it is not set and 45678 is taken, any free port |
 | `externalServer` | `false` | Use a server you run on that port |
@@ -122,7 +123,10 @@ react-snap's names and defaults:
 
 ## Make it faster
 
-Most of a run is waiting, so what a page waits for matters more than anything else:
+Most of a run is waiting. A page is saved without it once it is at rest: no request, timer,
+animation or other work is left that could still change it. Pages that use workers, sockets, frames,
+playing media or a database, or that keep checking something on a timer, cannot be known to be at
+rest. Those get the full wait, and there the settings matter:
 
 - **Use a selector for `waitFor`, not a time.** `waitFor: 6000` costs six seconds on every page. A
   selector for the page's content ends as soon as it is there, and fails the run if it never comes.
@@ -138,14 +142,15 @@ On four processors, with the pages the default settings give unless noted:
 
 | | 40 generated pages | A Blazor site of 12 pages |
 | --- | --- | --- |
-| `waitFor: 6000` | | 18.0 s |
-| No `waitFor` | 6.4 s | 6.3 s |
-| `waitFor` with a selector | | 6.3 s |
-| The same and `waitUntil: load` | 3.0 s | 4.0 s, but one page kept a placeholder |
+| `waitFor: 6000` | | 11.1 s |
+| No `waitFor` | 2.9 s | 4.9 s |
+| No `waitFor`, `detectRest: false` | 5.9 s | |
+| `waitFor` with a selector | | 4.9 s |
+| The same and `waitUntil: load` | 2.3 s | 3.5 s, but one page kept a placeholder |
 
 ## Differences from react-snap 1.23
 
-- `maxOpenPages` and `waitUntil` are new.
+- `maxOpenPages`, `waitUntil` and `detectRest` are new.
 - It uses the current Chrome in its new headless mode, not the Chromium of an old Puppeteer.
 - `inlineCss` finds the used CSS itself, not with minimalcss. It corrects relative `url()`
   addresses, puts imported stylesheets in place of their `@import`, and leaves out the loadCSS

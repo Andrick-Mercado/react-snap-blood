@@ -65,6 +65,8 @@ pub struct Options {
     pub crawl: bool = true
     pub wait_for: WaitFor = .Nothing
     pub wait_until: WaitUntil = .NetworkIdle0
+    /// Whether a page that has nothing left to do is saved without waiting any longer.
+    pub detect_rest: bool = true
     pub external_server: bool = false
     pub remove_style_tags: bool = false
     pub preload_images: bool = false
@@ -285,6 +287,7 @@ priv fn read_option(mut o: Options, key: str, v: std.json.Value, mut warnings: V
         }
         "crawl" => o.crawl = js_truthy(v)
         "waitFor" => o.wait_for = read_wait_for(v)?
+        "detectRest" => o.detect_rest = js_truthy(v)
         "waitUntil" => o.wait_until = match v.as_str() ?? "" {
             "domcontentloaded" => .DomContentLoaded
             "load" => .Load

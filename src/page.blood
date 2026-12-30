@@ -37,6 +37,10 @@ pub struct Push {
     pub kind: str
 }
 
+/// Whether a page has nothing left to do, as far as it can tell.
+@derive(Copy, Eq, Show)
+pub enum Rest { Unasked, Asked, Unknown, Resting }
+
 pub struct Page {
     /// Tells the pages of a run apart.
     number: u64
@@ -54,6 +58,13 @@ pub struct Page {
     seek_until: u64 = 0
     /// The document in which it is being waited for.
     seek_loader: str = ""
+    /// Whether the page is being asked if it is at rest, and how many requests it had made then.
+    rest: Rest = .Unasked
+    rest_asked: u64 = 0
+    asked_at: u64 = 0
+    asked_requests: u64 = 0
+    /// Since when the page has been loaded with nothing on its way, or 0.
+    settled_at: u64 = 0
     /// Since when the page only waits, or 0.
     idle_since: u64 = 0
     /// Whether Chrome confirmed the navigation. Events before that are about the blank page.
@@ -64,6 +75,11 @@ pub struct Page {
     frames: Vec<PageFrame> = []
     /// Requests on their way, by number, to name them when the page never settles.
     requests: Map<str, str>
+    /// Requests for scripts that a script asked for, which run some time after they arrive.
+    scripts: Set<str>
+    script_at: u64 = 0
+    /// How many requests the page has made.
+    made: u64 = 0
     /// The number of the last request for each frame's document.
     frame_requests: Map<str, str>
     resources: Vec<PageResource> = []
@@ -75,7 +91,7 @@ pub struct Page {
 }
 
 pub fn Page.new(number: u64, route: str, deadline: u64) -> Page {
-    Page { number, route: route.clone(), deadline, requests: Map.new(), frame_requests: Map.new(), ajax_wanted: Map.new() }
+    Page { number, route: route.clone(), deadline, requests: Map.new(), scripts: Set.new(), frame_requests: Map.new(), ajax_wanted: Map.new() }
 }
 
 priv fn frame_index(p: Page, id: str) -> Option<u64> {
@@ -110,7 +126,10 @@ pub fn Page.lifecycle(mut p: Page, id: str, loader: str, name: str) {
     if name == "init" {
         p.frames[i].loader = loader.clone()
         p.frames[i].quiet = false
-        if i == 0 { p.loaded = false }
+        if i == 0 {
+            p.loaded = false
+            p.rest = .Unasked
+        }
         return
     }
     if name == "load" && i == 0 && p.navigated && p.frames[i].loader == loader { p.loaded = true }
@@ -152,6 +171,9 @@ pub fn Page.is_quiet(p: Page) -> bool {
     }
     true
 }
+
+/// Whether the page has loaded, with nothing on its way.
+pub fn Page.settled(p: Page) -> bool { p.navigated && p.loaded && p.requests.is_empty() }
 
 /// Whether the page only lets time pass: it runs its `waitFor`, or it has loaded, has no request
 /// on its way and waits for its half second of quiet. It may still compute.

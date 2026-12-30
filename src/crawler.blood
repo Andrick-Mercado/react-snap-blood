@@ -8,6 +8,17 @@ priv const ANSWER_NS: u64 = 60_000_000_000
 /// How long the element that `waitFor` names may take to appear.
 priv const SEEK_NS: u64 = 30_000_000_000
 priv const TICK_NS: u64 = 50_000_000
+/// How long nothing may have happened in a page at rest, without and with a time in `waitFor`.
+priv const STILL_MS: u64 = 100
+priv const STILL_LONG_MS: u64 = 400
+/// How long a page may take to say that it cannot tell whether it rests.
+priv const ANSWERS_NS: u64 = 40_000_000
+/// How long a script that a script asked for may take to be compiled.
+priv const COMPILE_NS: u64 = 250_000_000
+/// How long a page that does not rest, or cannot tell, is waited for once nothing is on its way.
+/// Chrome's own word that the network is quiet comes after half a second to a whole one: late on a
+/// page where nothing runs, sooner on one that was asked something.
+priv const QUIET_NS: u64 = 1_000_000_000
 /// How often to look at how busy Chrome is.
 priv const SAMPLE_NS: u64 = 100_000_000
 
@@ -18,6 +29,7 @@ priv enum Ask {
     Attach
     Setup
     Navigate
+    Rest
     Seek
     Body { route: str }
     Script
@@ -47,6 +59,10 @@ priv struct Crawl {
     pending: Map<u64, Pending>
     manifest: Vec<(str, Vec<Push>)> = []
     failed: bool = false
+    /// Whether a page could not tell if it was at rest, so that more of them may fall behind unseen.
+    unsure: bool = false
+    /// The name under which a page's own notes are kept.
+    key: str
     /// How many processors there are, and how many Chrome keeps busy: what the last sample said,
     /// and one for every page started on top since.
     cores: f64
@@ -113,10 +129,11 @@ priv fn Crawl.index_of_session(c: Crawl, session: str) -> Option<u64> {
     .None
 }
 
-priv fn Crawl.ask(mut c: Crawl, mut chrome: Chrome, i: u64, move ask: Ask, method: str, params: str) needs { std.sys.Process } fails { ChromeError } {
+priv fn Crawl.ask(mut c: Crawl, mut chrome: Chrome, i: u64, move ask: Ask, method: str, params: str) -> u64 needs { std.sys.Process } fails { ChromeError } {
     let session = if ask is .Target | .Attach { "" } else { c.pages[i].session.clone() }
     let id = chrome.send(session, method, params)?
     c.pending.insert(id, Pending { page: c.pages[i].number, ask })
+    id
 }
 
 /// Ends the page in slot `i`, whose tab closes.
@@ -150,7 +167,7 @@ priv fn Crawl.open_next(mut c: Crawl, mut chrome: Chrome) needs { std.sys.Proces
     }
     c.pages.push(page)
     // A window of its own keeps the page visible, so its animation frames run.
-    c.ask(mut chrome, c.pages.len() - 1, .Target, "Target.createTarget", "{\"url\":\"about:blank\",\"newWindow\":true}")?
+    let _ = c.ask(mut chrome, c.pages.len() - 1, .Target, "Target.createTarget", "{\"url\":\"about:blank\",\"newWindow\":true}")?
 }
 
 /// Asks Chrome what its processes have used, once the last answer is [[SAMPLE_NS]] old.
@@ -194,8 +211,12 @@ priv fn Crawl.fill(mut c: Crawl, mut chrome: Chrome) needs { std.sys.Process, st
         if !c.pages[i].only_waits() {
             c.pages[i].idle_since = 0
         } else if c.pages[i].idle_since == 0 { c.pages[i].idle_since = now }
-        // What a page computes shows in a sample that spans its wait, so until then it is busy.
-        if c.pages[i].idle_since == 0 || c.pages[i].idle_since > c.sampled_before { busy += 1 }
+        // What a page computes shows in a sample that spans its wait, so until then it is busy. One
+        // that is asked whether it rests, and did not say at once that it cannot tell, looks after
+        // itself: it answers only when it kept up.
+        let watched = !c.unsure && c.pages[i].rest is .Asked && now > c.pages[i].asked_at + ANSWERS_NS
+        let seen = watched || c.pages[i].idle_since <= c.sampled_before
+        if c.pages[i].idle_since == 0 || !seen { busy += 1 }
     }
     if c.options.open_pages > limit && !c.pages.is_empty() { c.sample(mut chrome)? }
     while c.next < c.routes.len() && busy < limit && c.pages.len() < c.options.open_pages {
@@ -240,20 +261,45 @@ priv fn Crawl.prepare(mut c: Crawl, mut chrome: Chrome, i: u64) needs { std.sys.
     if c.options.ignore_https_errors { setup.push(("Security.setIgnoreCertificateErrors", "{\"ignore\":true}")) }
     // Only where it is needed: a page whose requests pass through here loads slower.
     if c.options.skip_third_party || c.gets_app(c.pages[i].route) { setup.push(("Fetch.enable", "{\"patterns\":[{\"urlPattern\":\"*\"}]}")) }
+    if c.watches() { setup.push(("Page.addScriptToEvaluateOnNewDocument", "{\"source\":${std.json.encode(watch_expression(c.key))}}")) }
     c.pages[i].setup_left = setup.len()
-    for step in setup { c.ask(mut chrome, i, .Setup, step.0, step.1)? }
+    for step in setup { let _ = c.ask(mut chrome, i, .Setup, step.0, step.1)? }
 }
 
 priv fn Crawl.navigate(mut c: Crawl, mut chrome: Chrome, i: u64) needs { std.sys.Process, std.sys.Clock } fails { ChromeError } {
     c.pages[i].phase = .Loading
     c.pages[i].deadline = std.sys.Clock.now() + LOAD_NS
-    c.ask(mut chrome, i, .Navigate, "Page.navigate", "{\"url\":${std.json.encode("${c.base}${c.pages[i].route}")}}")?
+    let _ = c.ask(mut chrome, i, .Navigate, "Page.navigate", "{\"url\":${std.json.encode("${c.base}${c.pages[i].route}")}}")?
+}
+
+/// Whether pages are asked if they are at rest.
+priv fn Crawl.watches(c: Crawl) -> bool { c.options.detect_rest && c.options.wait_until is .NetworkIdle0 }
+
+/// Asks a page that has loaded, and has no request on its way, whether it is at rest.
+priv fn Crawl.ask_rest(mut c: Crawl, mut chrome: Chrome, i: u64) needs { std.sys.Process, std.sys.Clock } fails { ChromeError } {
+    c.pages[i].rest = .Asked
+    c.pages[i].asked_at = std.sys.Clock.now()
+    c.pages[i].asked_requests = c.pages[i].made
+    let wait = if c.options.wait_for is .Millis { ms } { ms } else { 0 }
+    // Without this, the page would be saved at most a second and `waitFor` from now.
+    let since = std.sys.Clock.now() - c.pages[i].script_at
+    let compile = if since < COMPILE_NS { (COMPILE_NS - since) / 1_000_000 } else { 0 }
+    let expression = rest_expression(c.key, wait + 1100, compile + (if wait > 0 { STILL_LONG_MS } else { STILL_MS }))
+    c.pages[i].rest_asked = c.ask(mut chrome, i, .Rest, "Runtime.evaluate", "{\"awaitPromise\":true,\"returnByValue\":true,\"expression\":${std.json.encode(expression)}}")?
 }
 
 /// Moves a page on whose current phase is over.
 priv fn Crawl.advance(mut c: Crawl, mut chrome: Chrome, i: u64) needs { std.sys.Process, std.sys.Clock } fails { ChromeError } {
     let now = std.sys.Clock.now()
+    if !c.pages[i].settled() { c.pages[i].settled_at = 0 } else if c.pages[i].settled_at == 0 { c.pages[i].settled_at = now }
+    let timed = c.pages[i].phase is .Loading | .Waiting { .. }
+    if timed && c.watches() && c.pages[i].rest is .Unasked && c.pages[i].settled() { c.ask_rest(mut chrome, i)? }
+    if timed && c.pages[i].rest is .Resting {
+        c.pages[i].phase = .Waiting { until: now }
+        c.pages[i].deadline = now + ANSWER_NS
+    }
     if c.pages[i].phase is .Loading && c.pages[i].is_quiet() {
+        if c.watches() && c.pages[i].settled_at != 0 && now < c.pages[i].settled_at + QUIET_NS { return }
         let wait = if c.options.wait_for is .Millis { ms } { ms } else { 0 }
         c.pages[i].phase = .Waiting { until: now + wait * 1_000_000 }
         c.pages[i].deadline = now + wait * 1_000_000 + ANSWER_NS
@@ -266,7 +312,7 @@ priv fn Crawl.advance(mut c: Crawl, mut chrome: Chrome, i: u64) needs { std.sys.
             c.pages[i].phase = .Seeking
             c.pages[i].seek_loader = c.pages[i].document()
             c.pages[i].deadline = now + left + ANSWER_NS
-            c.ask(mut chrome, i, .Seek, "Runtime.evaluate", "{\"awaitPromise\":true,\"expression\":${std.json.encode(seek_expression(css, left / 1_000_000))}}")?
+            let _ = c.ask(mut chrome, i, .Seek, "Runtime.evaluate", "{\"awaitPromise\":true,\"expression\":${std.json.encode(seek_expression(css, left / 1_000_000))}}")?
             return
         }
         c.read(mut chrome, i)?
@@ -274,7 +320,7 @@ priv fn Crawl.advance(mut c: Crawl, mut chrome: Chrome, i: u64) needs { std.sys.
     if c.pages[i].phase is .Reading && c.pages[i].ajax_reading == 0 {
         c.pages[i].phase = .Scripting
         let expression = page_expression(page_job(c.options, c.base, c.pages[i]))
-        c.ask(mut chrome, i, .Script, "Runtime.evaluate", "{\"awaitPromise\":true,\"returnByValue\":true,\"expression\":${std.json.encode(expression)}}")?
+        let _ = c.ask(mut chrome, i, .Script, "Runtime.evaluate", "{\"awaitPromise\":true,\"returnByValue\":true,\"expression\":${std.json.encode(expression)}}")?
     }
 }
 
@@ -285,7 +331,7 @@ priv fn Crawl.read(mut c: Crawl, mut chrome: Chrome, i: u64) needs { std.sys.Pro
     c.pages[i].ajax_reading = wanted.len()
     for request in wanted {
         let route = c.pages[i].ajax_wanted.get(request) ?? ""
-        c.ask(mut chrome, i, .Body { route }, "Network.getResponseBody", "{\"requestId\":${std.json.encode(request)}}")?
+        let _ = c.ask(mut chrome, i, .Body { route }, "Network.getResponseBody", "{\"requestId\":${std.json.encode(request)}}")?
     }
 }
 
@@ -354,17 +400,24 @@ priv fn Crawl.on_response(mut c: Crawl, i: u64, params: std.json.Value) needs { 
 }
 
 priv fn Crawl.on_event(mut c: Crawl, mut chrome: Chrome, i: u64, method: str, params: std.json.Value)
-    needs { std.sys.Process, std.sys.Stdio } fails { ChromeError } {
+    needs { std.sys.Process, std.sys.Stdio, std.sys.Clock } fails { ChromeError } {
     let route = c.pages[i].route.clone()
     match method {
         "Page.lifecycleEvent" => c.pages[i].lifecycle(dig_str(params, ["frameId"]), dig_str(params, ["loaderId"]), dig_str(params, ["name"]))
         "Page.frameDetached" => c.pages[i].detach(dig_str(params, ["frameId"]), dig_str(params, ["reason"]) == "swap")
         "Page.javascriptDialogOpening" => { let _ = chrome.send(c.pages[i].session, "Page.handleJavaScriptDialog", "{\"accept\":false}")? }
         "Network.requestWillBeSent" => {
+            // The icon of the tab. The page cannot tell whether it loads, and Chrome asks for it late.
+            if dig_str(params, ["type"]) == "Other" && dig_str(params, ["initiator", "type"]) == "other" { return }
             if dig_str(params, ["type"]) == "Document" { c.pages[i].frame_requests.insert(dig_str(params, ["frameId"]), dig_str(params, ["requestId"])) }
             c.pages[i].requests.insert(dig_str(params, ["requestId"]), dig_str(params, ["request", "url"]))
+            c.pages[i].made += 1
+            if dig_str(params, ["type"]) == "Script" && dig_str(params, ["initiator", "type"]) == "script" { let _ = c.pages[i].scripts.insert(dig_str(params, ["requestId"])) }
         }
-        "Network.loadingFinished" | "Network.loadingFailed" => { let _ = c.pages[i].requests.remove(dig_str(params, ["requestId"])) }
+        "Network.loadingFinished" | "Network.loadingFailed" => {
+            let _ = c.pages[i].requests.remove(dig_str(params, ["requestId"]))
+            if c.pages[i].scripts.remove(dig_str(params, ["requestId"])) { c.pages[i].script_at = std.sys.Clock.now() }
+        }
         "Network.responseReceived" => c.on_response(i, params)
         "Fetch.requestPaused" => {
             let url = dig_str(params, ["request", "url"])
@@ -451,7 +504,7 @@ priv fn Crawl.on_script(mut c: Crawl, mut chrome: Chrome, i: u64, reply: std.jso
         c.pages[i].phase = .Shooting
         c.pages[i].deadline = std.sys.Clock.now() + ANSWER_NS
         let format = if c.options.save_as is .Png { "png" } else { "jpeg" }
-        c.ask(mut chrome, i, .Shot, "Page.captureScreenshot", "{\"format\":\"$format\"}")?
+        let _ = c.ask(mut chrome, i, .Shot, "Page.captureScreenshot", "{\"format\":\"$format\"}")?
         return
     }
     let .Some(name) = saved_name(route, c.options.public_path) else {
@@ -503,7 +556,7 @@ priv fn Crawl.on_shot(mut c: Crawl, mut chrome: Chrome, i: u64, reply: std.json.
     c.crawled(mut chrome, i)?
 }
 
-priv fn Crawl.on_reply(mut c: Crawl, mut chrome: Chrome, move pending: Pending, reply: std.json.Value)
+priv fn Crawl.on_reply(mut c: Crawl, mut chrome: Chrome, id: u64, move pending: Pending, reply: std.json.Value)
     needs { std.sys.Process, std.sys.Fs, std.sys.Stdio, std.sys.Clock } fails { ChromeError } {
     let .Some(i) = c.index_of_number(pending.page) else { return }
     if pending.ask is .Body { route } {
@@ -517,6 +570,14 @@ priv fn Crawl.on_reply(mut c: Crawl, mut chrome: Chrome, move pending: Pending, 
         // An older browser may not know a step, and loads the page all the same.
         c.pages[i].setup_left -= 1
         if c.pages[i].setup_left == 0 { c.navigate(mut chrome, i)? }
+        return
+    }
+    if pending.ask is .Rest {
+        // An answer about a document that has gone since, or one with requests since, is no answer.
+        if !(c.pages[i].rest is .Asked) || c.pages[i].rest_asked != id { return }
+        let resting = if dig(reply, ["result", "result", "value"]) is .Some(v) { v.as_bool() ?? false } else { false }
+        if !resting { c.unsure = true }
+        c.pages[i].rest = if !resting { .Unknown } else if c.pages[i].settled() && c.pages[i].made == c.pages[i].asked_requests { .Resting } else { .Unasked }
         return
     }
     let wrong = dig_str(reply, ["error", "message"])
@@ -537,7 +598,7 @@ priv fn Crawl.on_reply(mut c: Crawl, mut chrome: Chrome, move pending: Pending, 
     match pending.ask {
         .Target => {
             c.pages[i].target = dig_str(reply, ["result", "targetId"])
-            c.ask(mut chrome, i, .Attach, "Target.attachToTarget", "{\"flatten\":true,\"targetId\":\"${c.pages[i].target}\"}")?
+            let _ = c.ask(mut chrome, i, .Attach, "Target.attachToTarget", "{\"flatten\":true,\"targetId\":\"${c.pages[i].target}\"}")?
         }
         .Attach => {
             c.pages[i].session = dig_str(reply, ["result", "sessionId"])
@@ -561,7 +622,7 @@ priv fn Crawl.on_reply(mut c: Crawl, mut chrome: Chrome, move pending: Pending, 
         }
         .Script => c.on_script(mut chrome, i, reply)?
         .Shot => c.on_shot(mut chrome, i, reply)?
-        .Setup | .Body { .. } => {}
+        .Setup | .Rest | .Body { .. } => {}
     }
 }
 
@@ -584,7 +645,7 @@ priv fn Crawl.run(mut c: Crawl, mut chrome: Chrome) needs { std.sys.Process, std
             if message.get_view("id") is .Some(id) {
                 if id.as_u64() is .Some(n) && n == c.sampling {
                     c.on_sample(message)
-                } else if c.pending.remove(id.as_u64() ?? 0) is .Some(pending) { c.on_reply(mut chrome, move pending, message)? }
+                } else if c.pending.remove(id.as_u64() ?? 0) is .Some(pending) { c.on_reply(mut chrome, id.as_u64() ?? 0, move pending, message)? }
             } else if c.index_of_session(dig_str(message, ["sessionId"])) is .Some(i) {
                 if message.get_view("params") is .Some(params) { c.on_event(mut chrome, i, dig_str(message, ["method"]), params)? }
             }
@@ -622,6 +683,7 @@ pub fn crawl(options: Options, source: str, destination: str) -> Crawled
         base: "http://localhost:${options.port}",
         pending: Map.new(),
         keys: Set.new(),
+        key: "react-snap-${std.sys.Clock.wall().ns}",
         cores: std.tasks.Tasks.width().to_f64(),
         load: std.tasks.Tasks.width().to_f64(),
         used: Map.new(),

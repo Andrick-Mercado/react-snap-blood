@@ -29,6 +29,8 @@ inputs:
     description: 'How many pages are open at a time, with those that only wait. Default: 12.'
   waitUntil:
     description: 'When a page counts as loaded: networkidle0 (default), networkidle2, load or domcontentloaded.'
+  detectRest:
+    description: 'Save a page at once when it has nothing left to do, without waiting for more. Default: true.'
   waitFor:
     description: 'Extra milliseconds to wait after that, or a CSS selector to wait for.'
   port:
