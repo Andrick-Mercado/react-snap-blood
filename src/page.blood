@@ -63,8 +63,8 @@ pub struct Page {
     rest_asked: u64 = 0
     asked_at: u64 = 0
     asked_requests: u64 = 0
-    /// When the network was first seen quiet.
-    quiet_since: u64 = 0
+    /// Since when the page has been loaded with nothing on its way, or 0.
+    settled_at: u64 = 0
     /// Since when the page only waits, or 0.
     idle_since: u64 = 0
     /// Whether Chrome confirmed the navigation. Events before that are about the blank page.
@@ -130,7 +130,6 @@ pub fn Page.lifecycle(mut p: Page, id: str, loader: str, name: str) {
             p.loaded = false
             p.rest = .Unasked
         }
-        p.quiet_since = 0
         return
     }
     if name == "load" && i == 0 && p.navigated && p.frames[i].loader == loader { p.loaded = true }

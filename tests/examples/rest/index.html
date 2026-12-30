@@ -14,7 +14,7 @@
         frames: () => { let n = 0; const step = () => ++n < 20 ? requestAnimationFrame(step) : done(); step(); },
         idle: () => requestIdleCallback(() => setTimeout(done, 250)),
         task: () => scheduler.postTask(done, { delay: 300 }),
-        worker: () => { new Worker(URL.createObjectURL(new Blob(["setTimeout(() => postMessage(1), 200)"]))).onmessage = done; },
+        worker: () => { new Worker(URL.createObjectURL(new Blob(["setTimeout(() => postMessage(1), 50)"]))).onmessage = done; },
         animation: () => { document.body.animate([{ opacity: 0.5 }, { opacity: 1 }], 350).onfinish = done; },
         frame: () => { const frame = document.createElement("iframe"); frame.srcdoc = "<script>setTimeout(() => parent.done(), 300)<\/script>"; window.done = done; document.body.append(frame); },
         natives: () => { if (setTimeout.name === "setTimeout" && /native code/.test(setTimeout) && !Object.keys(window).some(key => /react-snap/.test(key))) done(); },

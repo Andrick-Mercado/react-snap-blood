@@ -353,7 +353,7 @@ test "snap: a page that is not at rest yet is waited for" {
         let r = run_example("rest", "{\"crawl\":false,\"include\":[$include]}")?
         assert r.well
         let missing = ways.filter({ way => !r.text("/$way/index.html").contains("all here</p>") })
-        assert missing.is_empty()
+        assert std.text.join(missing, " ") == ""
         assert run_example("rest", r#"{"crawl":false,"detectRest":false,"include":["/natives"]}"#)?.well
     }
 }

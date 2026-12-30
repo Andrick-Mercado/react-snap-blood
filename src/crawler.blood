@@ -15,9 +15,10 @@ priv const STILL_LONG_MS: u64 = 400
 priv const ANSWERS_NS: u64 = 40_000_000
 /// How long a script that a script asked for may take to be compiled.
 priv const COMPILE_NS: u64 = 250_000_000
-/// Chrome tells of a quiet network up to this much late, unless something runs in the page, as it
-/// does while a page is asked whether it rests. What appears until then is still waited for.
-priv const LATE_NS: u64 = 500_000_000
+/// How long a page that does not rest, or cannot tell, is waited for once nothing is on its way.
+/// Chrome's own word that the network is quiet comes after half a second to a whole one: late on a
+/// page where nothing runs, sooner on one that was asked something.
+priv const QUIET_NS: u64 = 1_000_000_000
 /// How often to look at how busy Chrome is.
 priv const SAMPLE_NS: u64 = 100_000_000
 
@@ -290,6 +291,7 @@ priv fn Crawl.ask_rest(mut c: Crawl, mut chrome: Chrome, i: u64) needs { std.sys
 /// Moves a page on whose current phase is over.
 priv fn Crawl.advance(mut c: Crawl, mut chrome: Chrome, i: u64) needs { std.sys.Process, std.sys.Clock } fails { ChromeError } {
     let now = std.sys.Clock.now()
+    if !c.pages[i].settled() { c.pages[i].settled_at = 0 } else if c.pages[i].settled_at == 0 { c.pages[i].settled_at = now }
     let timed = c.pages[i].phase is .Loading | .Waiting { .. }
     if timed && c.watches() && c.pages[i].rest is .Unasked && c.pages[i].settled() { c.ask_rest(mut chrome, i)? }
     if timed && c.pages[i].rest is .Resting {
@@ -297,8 +299,7 @@ priv fn Crawl.advance(mut c: Crawl, mut chrome: Chrome, i: u64) needs { std.sys.
         c.pages[i].deadline = now + ANSWER_NS
     }
     if c.pages[i].phase is .Loading && c.pages[i].is_quiet() {
-        if c.pages[i].quiet_since == 0 { c.pages[i].quiet_since = now }
-        if c.pages[i].rest is .Asked && now < c.pages[i].quiet_since + LATE_NS { return }
+        if c.watches() && c.pages[i].settled_at != 0 && now < c.pages[i].settled_at + QUIET_NS { return }
         let wait = if c.options.wait_for is .Millis { ms } { ms } else { 0 }
         c.pages[i].phase = .Waiting { until: now + wait * 1_000_000 }
         c.pages[i].deadline = now + wait * 1_000_000 + ANSWER_NS
