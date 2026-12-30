@@ -10,9 +10,10 @@ priv const WATCH_SCRIPT: str = r#"key => {
   const now = performance.now.bind(performance);
   const later = setTimeout.bind(window), frame = requestAnimationFrame.bind(window);
   const { apply, construct } = Reflect;
-  const notes = { timers: new Map(), repeats: new Map(), pending: 0, touched: now(), unknown: "", now, later, frame };
+  const notes = { timers: new Map(), repeats: new Map(), pending: 0, touched: now(), stirred: now(), moves: 0, frames: 0, unknown: "", now, later, frame };
   Object.defineProperty(window, Symbol.for(key), { value: notes });
-  const touch = () => { notes.touched = now(); };
+  const touch = () => { notes.touched = now(); notes.moves++; };
+  const stir = () => { touch(); notes.stirred = now(); };
   const put = (owner, name, handler) => {
     const own = owner && Object.getOwnPropertyDescriptor(owner, name);
     if (own && typeof own.value === "function" && own.configurable) Object.defineProperty(owner, name, { ...own, value: new Proxy(own.value, handler) });
@@ -33,14 +34,14 @@ priv const WATCH_SCRIPT: str = r#"key => {
     notes.repeats.delete(Number(args[0]));
     return apply(f, self, args);
   } });
-  for (const name of ["requestAnimationFrame", "requestIdleCallback"]) put(window, name, { apply(f, self, args) { touch(); return apply(f, self, args); } });
+  for (const name of ["requestAnimationFrame", "requestIdleCallback"]) put(window, name, { apply(f, self, args) { stir(); notes.frames++; return apply(f, self, args); } });
 
   // Work outside the page's thread that ends with a promise.
   const counted = { apply(f, self, args) {
     const work = apply(f, self, args);
     if (!(work instanceof Promise)) return work;
     notes.pending++;
-    const end = () => { notes.pending--; touch(); };
+    const end = () => { notes.pending--; stir(); };
     return work.then(value => { end(); return value; }, error => { end(); throw error; });
   } };
   if (window.WebAssembly) for (const name of ["compile", "compileStreaming", "instantiate", "instantiateStreaming"]) put(WebAssembly, name, counted);
@@ -52,7 +53,7 @@ priv const WATCH_SCRIPT: str = r#"key => {
     apply(f, self, args) { notes.unknown = name; return apply(f, self, args); },
     construct(f, args, target) { notes.unknown = name; return construct(f, args, target); },
   });
-  for (const name of ["Worker", "SharedWorker", "WebSocket", "WebSocketStream", "WebTransport", "EventSource", "RTCPeerConnection", "BroadcastChannel", "AudioContext", "OfflineAudioContext", "webkitAudioContext", "Notification"]) unknown(window, name);
+  for (const name of ["Worker", "SharedWorker", "WebSocket", "WebSocketStream", "WebTransport", "EventSource", "RTCPeerConnection", "BroadcastChannel", "AudioContext", "OfflineAudioContext", "webkitAudioContext", "Notification", "open"]) unknown(window, name);
   const promises = {
     HTMLImageElement: ["decode"], Blob: ["text", "arrayBuffer", "bytes"], StorageManager: ["estimate", "persist", "persisted"], Permissions: ["query"], MediaDevices: ["enumerateDevices"],
     ServiceWorkerContainer: ["getRegistration", "getRegistrations"], Scheduler: ["postTask"], CSSStyleSheet: ["replace"], FontFace: ["load"], FontFaceSet: ["load"], HTMLMediaElement: ["play"],
@@ -65,21 +66,33 @@ priv const WATCH_SCRIPT: str = r#"key => {
     HTMLCanvasElement: ["toBlob"], OffscreenCanvas: ["convertToBlob"], Document: ["startViewTransition"],
   };
   for (const type in methods) if (window[type]) for (const name of methods[type]) unknown(window[type].prototype, name);
+  // The page can never settle by itself from here on.
+  const media = test => [...document.querySelectorAll("video,audio")].some(test);
+  notes.lost = () => notes.unknown || frames.length || media(m => !m.paused || m.autoplay) || document.querySelector("meta[http-equiv=refresh i],marquee,embed,object,animate,set,animateTransform,animateMotion");
+  notes.works = () => notes.pending || media(m => m.networkState === 2);
+  notes.animates = () => document.getAnimations().some(a => a.playState === "running" && a.effect && a.effect.getComputedTiming().endTime !== Infinity);
+  // Whether something other than a timer happened since the last mark, for a page whose clock stands still.
+  notes.mark = () => { notes.marked = [notes.moves, notes.frames]; };
+  notes.since = async () => {
+    // Frames still come, and with them the end of an animation.
+    await new Promise(done => frame(() => frame(done)));
+    return notes.lost() || notes.frames !== notes.marked[1] || notes.animates() || notes.works() ? "live" : notes.moves !== notes.marked[0] ? "moved" : "still";
+  };
   new MutationObserver(touch).observe(document, { subtree: true, childList: true, attributes: true, characterData: true });
 }"#
 
-/// A function expression that answers whether the page is at rest. `window` is how many
+/// A function expression that answers "rest" when the page is at rest, "timers" when only timers keep
+/// it from that, and "" when it cannot tell. `window` is how many
 /// milliseconds from now on the page could still have changed what gets saved: a timer that is due
 /// later than that does not matter. `still` is how long nothing may have happened.
 priv const REST_SCRIPT: str = r#"async (key, horizon, still) => {
   const notes = window[Symbol.for(key)];
-  if (!notes) return false;
-  const { now, later, frame } = notes;
+  if (!notes) return "";
+  const { now, later, frame, lost, works, animates } = notes;
   const step = 16;
-  let since = now();
-  const lost = () => notes.unknown || frames.length || [...document.querySelectorAll("video,audio")].some(m => !m.paused || m.autoplay || m.networkState === 2) || document.querySelector("meta[http-equiv=refresh i],marquee,embed,object,animate,set,animateTransform,animateMotion");
+  let since = now(), stirred = since;
   for (;;) {
-    if (lost()) return false;
+    if (lost()) return "";
     const due = now() + step;
     await new Promise(done => later(done, step));
     const at = now();
@@ -88,16 +101,31 @@ priv const REST_SCRIPT: str = r#"async (key, horizon, still) => {
     for (const [id, time] of notes.timers) if (time < due - 8) notes.timers.delete(id); else next = Math.min(next, time);
     for (const { from, every } of notes.repeats.values()) next = Math.min(next, at + every - (at - from) % every, every < 1000 ? at : Infinity);
     // A late step means that the page was computing.
-    if (at > due + 12 || notes.pending || next < at + horizon) { since = at; continue; }
+    if (at > due + 12 || works()) { since = stirred = at; continue; }
+    if (next < at + horizon) {
+      since = at;
+      stirred = Math.max(stirred, notes.stirred);
+      if (at < stirred + still) continue;
+      if (!animates()) return "timers";
+      stirred = at;
+      continue;
+    }
     if (notes.touched > since) since = notes.touched;
     if (at < since + still) continue;
-    if (document.getAnimations().some(a => a.playState === "running" && a.effect && a.effect.getComputedTiming().endTime !== Infinity)) { since = at; continue; }
+    if (animates()) { since = at; continue; }
     await new Promise(done => frame(() => frame(done)));
-    if (notes.touched > since || notes.pending || lost()) continue;
-    return true;
+    if (notes.touched > since || works() || lost()) continue;
+    return "rest";
   }
 }"#
 
 pub fn watch_expression(key: str) -> str { "($WATCH_SCRIPT)(${std.json.encode(key)})" }
 
 pub fn rest_expression(key: str, horizon_ms: u64, still_ms: u64) -> str { "($REST_SCRIPT)(${std.json.encode(key)},$horizon_ms,$still_ms)" }
+
+/// Notes where a page stands whose clock was stopped, and later tells what happened since: "still"
+/// for nothing, "moved", or "live" when it needs time to pass: some work outside the page's thread
+/// only comes back while the clock runs.
+pub fn mark_expression(key: str) -> str { "window[Symbol.for(${std.json.encode(key)})].mark()" }
+
+pub fn since_expression(key: str) -> str { "window[Symbol.for(${std.json.encode(key)})].since()" }

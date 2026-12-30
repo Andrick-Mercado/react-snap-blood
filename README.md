@@ -47,8 +47,8 @@ The part after `@` picks the version:
 
 | | |
 | --- | --- |
-| `@v0.3.0` | Exactly that release |
-| `@v0.3` | The newest 0.3 release, so fixes only |
+| `@v0.4.0` | Exactly that release |
+| `@v0.4` | The newest 0.4 release, so fixes only |
 | `@v0` | The newest 0 release |
 | `@main`, or a commit | That code, built on each run, which takes about half a minute |
 
@@ -92,7 +92,7 @@ react-snap's names and defaults:
 | `crawl` | `true` | Follow links |
 | `concurrency` | `4` | Pages that load at a time. Set without `maxOpenPages`, it limits the open pages too |
 | `maxOpenPages` | `12` | Pages open at a time: one that only waits makes room for another if a processor is idle |
-| `detectRest` | `true` | Save a page as soon as it has nothing left to do, before the waits of `waitUntil` and a number in `waitFor` are over |
+| `detectRest` | `true` | Save a page as soon as it has nothing left to do, and run its clock ahead when only timers are left. See [Make it faster](#make-it-faster) |
 | `waitUntil` | `networkidle0` | When a page counts as loaded, by Puppeteer's names: no requests for half a second, or `networkidle2`, `load`, `domcontentloaded` |
 | `port` | `45678` | Port of the built-in server. When it is not set and 45678 is taken, any free port |
 | `externalServer` | `false` | Use a server you run on that port |
@@ -123,12 +123,25 @@ react-snap's names and defaults:
 
 ## Make it faster
 
-Most of a run is waiting. A page is saved without it once it is at rest: no request, timer,
-animation or other work is left that could still change it. Pages that use workers, sockets, frames,
-playing media or a database, or that keep checking something on a timer, cannot be known to be at
-rest. Those get the full wait, and there the settings matter:
+Most of a run would be waiting, so the program skips what it can:
 
-- **Use a selector for `waitFor`, not a time.** `waitFor: 6000` costs six seconds on every page. A
+- A page is saved at once when it is at rest: no request, timer, animation or other work is left
+  that could still change it.
+- When only timers are left, the page's clock runs ahead through the wait, `waitFor: 6000`
+  included. If the timers set off something that takes real time, such as a request, the page gets
+  that time.
+- Pages that use workers, sockets, frames, playing media or a database cannot be known to be done.
+  Those get the full wait.
+- When a job uses the action at a version tag, it fetches the program and reads Chrome into memory
+  while the job's earlier steps run.
+
+`detectRest: false` turns the first two off. The clock is also left alone where pages may share a
+process: with less than 3.5 GB of memory, or with `--process-per-site`, `--single-process` or
+`--renderer-process-limit` in `puppeteerArgs`.
+
+For pages that get the full wait, the settings matter:
+
+- **Use a selector for `waitFor`, not a time.** There `waitFor: 6000` costs six seconds a page. A
   selector for the page's content ends as soon as it is there, and fails the run if it never comes.
 - **`waitUntil: load`, with a selector**, also skips the half second of quiet. Only do this when the
   selector shows up last: whatever a page fetches after it, such as images that replace a
@@ -142,11 +155,11 @@ On four processors, with the pages the default settings give unless noted:
 
 | | 40 generated pages | A Blazor site of 12 pages |
 | --- | --- | --- |
-| `waitFor: 6000` | | 11.1 s |
-| No `waitFor` | 2.9 s | 4.9 s |
-| No `waitFor`, `detectRest: false` | 5.9 s | |
-| `waitFor` with a selector | | 4.9 s |
-| The same and `waitUntil: load` | 2.3 s | 3.5 s, but one page kept a placeholder |
+| `waitFor: 6000` | | 5.2 s |
+| No `waitFor` | 2.2 s | 5.1 s |
+| No `waitFor`, `detectRest: false` | 5.7 s | |
+| `waitFor` with a selector | | 5.0 s |
+| The same and `waitUntil: load` | | 4.2 s, but one page kept a placeholder |
 
 ## Differences from react-snap 1.23
 
@@ -166,8 +179,9 @@ On four processors, with the pages the default settings give unless noted:
 
 ## How it is built
 
-Everything is Blood except `src/page_script.blood`, which holds the JavaScript that runs inside
-each page: only a script can read or change a page's DOM.
+Everything is Blood except two kinds of JavaScript. `src/page_script.blood` and
+`src/rest_script.blood` hold what runs inside each page, because only a script can read or change a
+page's DOM. `action/` holds what GitHub runs for the action, on its own Node.js 24.
 
 | File | |
 | --- | --- |
