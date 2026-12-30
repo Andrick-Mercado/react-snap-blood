@@ -87,20 +87,6 @@ inputs:
     description: 'Default: false.'
 
 runs:
-  using: composite
-  steps:
-    - name: Get react-snap
-      shell: bash
-      env:
-        ACTION_REF: ${{ github.action_ref }}
-      run: '"$GITHUB_ACTION_PATH/scripts/get-react-snap.sh" "$RUNNER_TEMP/react-snap-blood/react-snap" "$ACTION_REF"'
-
-    - name: Prerender
-      shell: bash
-      working-directory: ${{ inputs.working-directory }}
-      env:
-        CHROME_INPUT: ${{ inputs.chrome-path }}
-        REACT_SNAP_INPUTS: ${{ toJSON(inputs) }}
-      run: |
-        if [ -n "$CHROME_INPUT" ]; then export PUPPETEER_EXECUTABLE_PATH="$CHROME_INPUT"; fi
-        "$RUNNER_TEMP/react-snap-blood/react-snap"
+  using: node24
+  pre: action/pre.mjs
+  main: action/main.mjs
