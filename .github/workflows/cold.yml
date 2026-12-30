@@ -1,0 +1,37 @@
+name: Cold start test
+on:
+  push:
+    branches: [andrick/cold-start-test]
+permissions:
+  contents: read
+jobs:
+  cold:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        way: [none, cat, catall, parallel, fonts, info]
+        n: [1, 2, 3]
+    steps:
+      - uses: actions/checkout@v5
+      - name: Run
+        env:
+          WAY: ${{ matrix.way }}
+        run: |
+          now() { date +%s%3N; }
+          t=$(now); scripts/get-react-snap.sh /tmp/rs v0 >/dev/null; echo "RESULT $WAY get $(( $(now) - t ))"
+          mkdir -p /tmp/s/build; cp tests/examples/one-page/* /tmp/s/build/; cd /tmp/s; echo '{"reactSnap":{}}' > package.json
+          C=/opt/google/chrome
+          if [ "$WAY" = info ]; then ls -la $C | head -40; du -sh $C; free -m; nproc; fincore $C/chrome || true; lsblk; which google-chrome chromium chrome; dpkg -l | grep -c font; fi
+          t0=$(now)
+          case $WAY in
+            cat) cat $C/chrome > /dev/null; echo "RESULT cat read $(( $(now) - t0 ))";;
+            catall) find $C -type f -size +100k ! -name '*.pak' -print0 | xargs -0 -P4 cat > /dev/null; cat $C/*.pak > /dev/null; echo "RESULT catall read $(( $(now) - t0 ))";;
+            parallel) (cat $C/chrome $C/*.pak $C/icudtl.dat > /dev/null; echo "RESULT parallel read $(( $(now) - t0 ))") & ;;
+            fonts) fc-match sans > /dev/null; echo "RESULT fonts fc $(( $(now) - t0 ))"; fc-list | wc -l;;
+          esac
+          t=$(now); /tmp/rs | while read -r l; do echo "$(( $(now) - t )) $l"; done; echo "RESULT $WAY run $(( $(now) - t )) total $(( $(now) - t0 ))"
+          wait
+          [ "$WAY" = info ] && fincore $C/chrome $C/*.pak $C/icudtl.dat || true
+          rm -rf /tmp/s/build; mkdir /tmp/s/build; cp $GITHUB_WORKSPACE/tests/examples/one-page/* /tmp/s/build/
+          t=$(now); /tmp/rs > /dev/null; echo "RESULT $WAY again $(( $(now) - t ))"
