@@ -17,6 +17,13 @@
         worker: () => { new Worker(URL.createObjectURL(new Blob(["setTimeout(() => postMessage(1), 50)"]))).onmessage = done; },
         animation: () => { document.body.animate([{ opacity: 0.5 }, { opacity: 1 }], 350).onfinish = done; },
         frame: () => { const frame = document.createElement("iframe"); frame.srcdoc = "<script>setTimeout(() => parent.done(), 300)<\/script>"; window.done = done; document.body.append(frame); },
+        // What a timer sets off and takes real time, after the page's clock was run ahead.
+        laterFetch: () => setTimeout(async () => { await (await fetch("/data.json?later")).json(); setTimeout(done, 200); }, 300),
+        laterFrames: () => setTimeout(() => { let n = 0; const step = () => ++n < 20 ? requestAnimationFrame(step) : done(); step(); }, 200),
+        laterAnimation: () => setTimeout(() => { document.body.animate([{ opacity: 0.5 }, { opacity: 1 }], 300).onfinish = done; }, 200),
+        laterAddress: () => { if (location.search) done(); else setTimeout(() => { location.search = "?2"; }, 300); },
+        clock: () => { const end = Date.now() + 700; const look = () => { if (Date.now() < end) setTimeout(look, 50); else done(); }; look(); },
+        long: () => setTimeout(done, 2500),
         natives: () => { if (setTimeout.name === "setTimeout" && /native code/.test(setTimeout) && !Object.keys(window).some(key => /react-snap/.test(key))) done(); },
       };
       const way = location.pathname.split("/")[1];
