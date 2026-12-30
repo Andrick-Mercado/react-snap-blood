@@ -10,8 +10,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        way: [none, cat, catall, parallel, fonts, info]
-        n: [1, 2, 3]
+        way: [none, chunks, halves]
+        n: [1, 2, 3, 4, 5, 6]
     steps:
       - uses: actions/checkout@v5
       - name: Run
@@ -19,19 +19,14 @@ jobs:
           WAY: ${{ matrix.way }}
         run: |
           now() { date +%s%3N; }
-          t=$(now); scripts/get-react-snap.sh /tmp/rs v0 >/dev/null; echo "RESULT $WAY get $(( $(now) - t ))"
+          scripts/get-react-snap.sh /tmp/rs v0 >/dev/null
           mkdir -p /tmp/s/build; cp tests/examples/one-page/* /tmp/s/build/; cd /tmp/s; echo '{"reactSnap":{}}' > package.json
-          C=/opt/google/chrome
-          if [ "$WAY" = info ]; then ls -la $C | head -40; du -sh $C; free -m; nproc; fincore $C/chrome || true; lsblk; which google-chrome chromium chrome; dpkg -l | grep -c font; fi
+          C=/opt/google/chrome/chrome; S=$(( $(stat -c %s $C) / 1048576 + 1 ))
+          part() { dd if=$C of=/dev/null bs=1M skip=$1 count=$2 status=none; }
           t0=$(now)
           case $WAY in
-            cat) cat $C/chrome > /dev/null; echo "RESULT cat read $(( $(now) - t0 ))";;
-            catall) find $C -type f -size +100k ! -name '*.pak' -print0 | xargs -0 -P4 cat > /dev/null; cat $C/*.pak > /dev/null; echo "RESULT catall read $(( $(now) - t0 ))";;
-            parallel) (cat $C/chrome $C/*.pak $C/icudtl.dat > /dev/null; echo "RESULT parallel read $(( $(now) - t0 ))") & ;;
-            fonts) fc-match sans > /dev/null; echo "RESULT fonts fc $(( $(now) - t0 ))"; fc-list | wc -l;;
+            chunks) for i in 0 1 2 3 4 5 6 7; do part $(( i * S / 8 )) $(( S / 8 + 1 )) & done; wait; echo "RESULT chunks read8 $(( $(now) - t0 ))";;
+            halves) part 0 $(( S / 2 )); a=$(( $(now) - t0 )); t=$(now); for i in 0 1 2 3; do part $(( S / 2 + i * S / 8 )) $(( S / 8 + 1 )) & done; wait; echo "RESULT halves seq $a par $(( $(now) - t ))";;
           esac
-          t=$(now); /tmp/rs | while read -r l; do echo "$(( $(now) - t )) $l"; done; echo "RESULT $WAY run $(( $(now) - t )) total $(( $(now) - t0 ))"
-          wait
-          [ "$WAY" = info ] && fincore $C/chrome $C/*.pak $C/icudtl.dat || true
-          rm -rf /tmp/s/build; mkdir /tmp/s/build; cp $GITHUB_WORKSPACE/tests/examples/one-page/* /tmp/s/build/
-          t=$(now); /tmp/rs > /dev/null; echo "RESULT $WAY again $(( $(now) - t ))"
+          t=$(now); /tmp/rs >/dev/null; r=$(( $(now) - t )); echo "RESULT $WAY run $r total $(( $(now) - t0 )) incache $(fincore -n -o RES $C | tr -d ' ')"
+          uptime; cat /sys/block/sda/queue/read_ahead_kb
