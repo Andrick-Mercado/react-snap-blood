@@ -11,6 +11,12 @@ priv const TICK_NS: u64 = 50_000_000
 /// How long nothing may have happened in a page at rest, without and with a time in `waitFor`.
 priv const STILL_MS: u64 = 100
 priv const STILL_LONG_MS: u64 = 400
+/// How much time is skipped at once, how much passes at a time where it has to pass, and how often
+/// skipping may begin again.
+priv const HALF_MS: u64 = 500
+priv const PACE_MS: u64 = 50
+priv const ASK_MS: u64 = 300
+priv const MOST_SKIPS: u64 = 5
 /// How long a page may take to say that it cannot tell whether it rests.
 priv const ANSWERS_NS: u64 = 40_000_000
 /// How long a script that a script asked for may take to be compiled.
@@ -30,6 +36,9 @@ priv enum Ask {
     Setup
     Navigate
     Rest
+    Run
+    Mark
+    Since
     Seek
     Body { route: str }
     Script
@@ -288,15 +297,113 @@ priv fn Crawl.ask_rest(mut c: Crawl, mut chrome: Chrome, i: u64) needs { std.sys
     c.pages[i].rest_asked = c.ask(mut chrome, i, .Rest, "Runtime.evaluate", "{\"awaitPromise\":true,\"returnByValue\":true,\"expression\":${std.json.encode(expression)}}")?
 }
 
+priv fn Crawl.extra_ms(c: Crawl) -> u64 { if c.options.wait_for is .Millis { ms } { ms } else { 0 } }
+
+/// Lets the page's clock run for `ms`, as fast as its timers allow. It stops while a request is on
+/// its way, and at the end.
+priv fn Crawl.run_clock(mut c: Crawl, mut chrome: Chrome, i: u64, ms: u64) needs { std.sys.Process, std.sys.Clock } fails { ChromeError } {
+    c.pages[i].stepped = true
+    c.pages[i].running = true
+    c.pages[i].ran_at = std.sys.Clock.now()
+    c.pages[i].ran_requests = c.pages[i].made
+    let _ = c.ask(mut chrome, i, .Run, "Emulation.setVirtualTimePolicy", "{\"policy\":\"pauseIfNetworkFetchesPending\",\"budget\":$ms}")?
+}
+
+priv fn Crawl.hold(mut c: Crawl, mut chrome: Chrome, i: u64) needs { std.sys.Process, std.sys.Clock } fails { ChromeError } {
+    let now = std.sys.Clock.now()
+    c.pages[i].ran_requests = c.pages[i].made
+    let compiled = c.pages[i].script_at + COMPILE_NS
+    c.pages[i].phase = .Skipping { step: .Hold { until: STILL_MS * 1_000_000 + (if compiled > now { compiled } else { now }) } }
+    let _ = c.ask(mut chrome, i, .Mark, "Runtime.evaluate", "{\"expression\":${std.json.encode(mark_expression(c.key))}}")?
+}
+
+/// The wait is over, and the page can be saved.
+priv fn Crawl.end_wait(mut c: Crawl, i: u64) needs { std.sys.Clock } {
+    let now = std.sys.Clock.now()
+    c.pages[i].rest = .Skipped
+    c.pages[i].phase = .Waiting { until: now }
+    c.pages[i].deadline = now + ANSWER_NS
+}
+
+/// Skips the wait of a page that has only timers left.
+priv fn Crawl.skip(mut c: Crawl, mut chrome: Chrome, i: u64, step: Skip) needs { std.sys.Process, std.sys.Clock } fails { ChromeError } {
+    let now = std.sys.Clock.now()
+    // A request that hangs does not hold up `waitFor`.
+    if step is .Extra && now > c.pages[i].skip_end { c.end_wait(i); return }
+    // Chrome says that the clock ran out only when no request is on its way.
+    if c.pages[i].running { return }
+    match step {
+        .Quiet => {
+            let again = c.pages[i].made != c.pages[i].ran_requests
+            if !again { c.pages[i].phase = .Skipping { step: .Late } }
+            c.run_clock(mut chrome, i, HALF_MS)?
+        }
+        .Late => {
+            let extra = c.extra_ms()
+            if extra > 0 && !c.pages[i].extra_done {
+                c.pages[i].extra_done = true
+                c.pages[i].phase = .Skipping { step: .Extra }
+                c.run_clock(mut chrome, i, extra)?
+            } else { c.hold(mut chrome, i)? }
+        }
+        .Extra => c.hold(mut chrome, i)?
+        .Hold { until } => if now >= until {
+            c.pages[i].phase = .Skipping { step: .Ask { until: now + ASK_MS * 1_000_000 } }
+            let _ = c.ask(mut chrome, i, .Since, "Runtime.evaluate", "{\"awaitPromise\":true,\"returnByValue\":true,\"expression\":${std.json.encode(since_expression(c.key))}}")?
+        }
+        .Ask { until } => if now >= until { c.pace(i) }
+    }
+}
+
+/// Takes the answer of a page whose clock stood still.
+priv fn Crawl.on_since(mut c: Crawl, mut chrome: Chrome, i: u64, answer: str) needs { std.sys.Process, std.sys.Clock } fails { ChromeError } {
+    if !(c.pages[i].phase is .Skipping { step: .Ask { .. } }) { return }
+    if answer == "still" && c.pages[i].made == c.pages[i].ran_requests { c.end_wait(i); return }
+    if answer == "still" || answer == "moved" {
+        c.pages[i].skips += 1
+        if c.pages[i].skips > MOST_SKIPS { c.end_wait(i); return }
+        c.pages[i].phase = .Skipping { step: .Quiet }
+        c.run_clock(mut chrome, i, HALF_MS)?
+        return
+    }
+    c.pace(i)
+}
+
+/// Gives the page the rest of the wait in real time.
+priv fn Crawl.pace(mut c: Crawl, i: u64) {
+    c.pages[i].phase = .Pacing { until: c.pages[i].skip_end }
+    c.pages[i].deadline = c.pages[i].skip_end + ANSWER_NS
+}
+
 /// Moves a page on whose current phase is over.
 priv fn Crawl.advance(mut c: Crawl, mut chrome: Chrome, i: u64) needs { std.sys.Process, std.sys.Clock } fails { ChromeError } {
     let now = std.sys.Clock.now()
     if !c.pages[i].settled() { c.pages[i].settled_at = 0 } else if c.pages[i].settled_at == 0 { c.pages[i].settled_at = now }
+    // From the first skipped wait on, time passes in the page only as it is let.
+    if c.pages[i].stepped && c.pages[i].phase is .Loading | .Seeking | .Pacing { .. } | .Waiting { .. } && now >= c.pages[i].ran_at + PACE_MS * 1_000_000 {
+        c.pages[i].ran_at = now
+        let _ = c.ask(mut chrome, i, .Run, "Emulation.setVirtualTimePolicy", "{\"policy\":\"advance\",\"budget\":$PACE_MS}")?
+    }
+    if c.pages[i].phase is .Skipping { step } { c.skip(mut chrome, i, step)? }
+    if c.pages[i].phase is .Pacing { until } && now >= until { c.end_wait(i) }
     let timed = c.pages[i].phase is .Loading | .Waiting { .. }
     if timed && c.watches() && c.pages[i].rest is .Unasked && c.pages[i].settled() { c.ask_rest(mut chrome, i)? }
     if timed && c.pages[i].rest is .Resting {
         c.pages[i].phase = .Waiting { until: now }
         c.pages[i].deadline = now + ANSWER_NS
+    }
+    if c.pages[i].phase is .Loading && c.pages[i].rest is .Timers {
+        c.pages[i].skip_end = now + QUIET_NS + c.extra_ms() * 1_000_000
+        if c.pages[i].stepped {
+            // The page went to another address while its wait was skipped. Chrome then may never say
+            // again that the clock ran out.
+            c.pages[i].rest = .Unknown
+            c.pace(i)
+        } else {
+            c.pages[i].phase = .Skipping { step: .Quiet }
+            c.pages[i].deadline = now + LOAD_NS
+            c.run_clock(mut chrome, i, HALF_MS)?
+        }
     }
     if c.pages[i].phase is .Loading && c.pages[i].is_quiet() {
         if c.watches() && c.pages[i].settled_at != 0 && now < c.pages[i].settled_at + QUIET_NS { return }
@@ -448,6 +555,7 @@ priv fn Crawl.on_event(mut c: Crawl, mut chrome: Chrome, i: u64, method: str, pa
             say("🔥  pageerror at $route: ${exception_text(params)}")
             c.failed = true
         }
+        "Emulation.virtualTimeBudgetExpired" => c.pages[i].running = false
         "Inspector.targetCrashed" => c.fail_page(mut chrome, i, "the page crashed")?
         _ => {}
     }
@@ -575,9 +683,11 @@ priv fn Crawl.on_reply(mut c: Crawl, mut chrome: Chrome, id: u64, move pending: 
     if pending.ask is .Rest {
         // An answer about a document that has gone since, or one with requests since, is no answer.
         if !(c.pages[i].rest is .Asked) || c.pages[i].rest_asked != id { return }
-        let resting = if dig(reply, ["result", "result", "value"]) is .Some(v) { v.as_bool() ?? false } else { false }
-        if !resting { c.unsure = true }
-        c.pages[i].rest = if !resting { .Unknown } else if c.pages[i].settled() && c.pages[i].made == c.pages[i].asked_requests { .Resting } else { .Unasked }
+        let answer = dig_str(reply, ["result", "result", "value"])
+        if answer.is_empty() { c.unsure = true }
+        // A picture needs a page whose clock runs.
+        let skips = answer == "timers" && c.options.save_as is .Html
+        c.pages[i].rest = if answer.is_empty() || (answer == "timers" && !skips) { .Unknown } else if !(c.pages[i].settled() && c.pages[i].made == c.pages[i].asked_requests) { .Unasked } else if skips { .Timers } else { .Resting }
         return
     }
     let wrong = dig_str(reply, ["error", "message"])
@@ -622,12 +732,13 @@ priv fn Crawl.on_reply(mut c: Crawl, mut chrome: Chrome, id: u64, move pending: 
         }
         .Script => c.on_script(mut chrome, i, reply)?
         .Shot => c.on_shot(mut chrome, i, reply)?
-        .Setup | .Rest | .Body { .. } => {}
+        .Since => c.on_since(mut chrome, i, dig_str(reply, ["result", "result", "value"]))?
+        .Setup | .Rest | .Run | .Mark | .Body { .. } => {}
     }
 }
 
 priv fn late_text(page: Page) -> str {
-    if !(page.phase is .Loading) { return "Chrome did not answer in time" }
+    if !(page.phase is .Loading | .Skipping { .. }) { return "Chrome did not answer in time" }
     let out = "the page did not finish loading in ${LOAD_NS / 1_000_000_000} seconds"
     let urls = page.requests.values()
     if !urls.is_empty() { out.push(". Requests still open: ${std.text.join(urls, ", ")}") }

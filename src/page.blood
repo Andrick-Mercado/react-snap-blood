@@ -10,6 +10,10 @@ pub enum Phase {
     Loading
     /// The page is loaded and `waitFor` runs until this time.
     Waiting { until: u64 }
+    /// Only timers are left, and the page's clock runs through the wait at once.
+    Skipping { step: Skip }
+    /// The skipped wait set off something that takes real time, which it gets until then.
+    Pacing { until: u64 }
     /// The element that `waitFor` names is being waited for.
     Seeking
     /// Responses to keep for `cacheAjaxRequests` are still being fetched from Chrome.
@@ -18,6 +22,21 @@ pub enum Phase {
     Scripting
     /// The picture is being taken.
     Shooting
+}
+
+/// The parts of a skipped wait.
+@derive(Copy, Eq, Show)
+pub enum Skip {
+    /// Half a second without a request, begun again after each.
+    Quiet
+    /// Another half: what Chrome's word about a quiet network can be late.
+    Late
+    /// The time in `waitFor`.
+    Extra
+    /// The clock stands still until this time, for what the timers may have set off.
+    Hold { until: u64 }
+    /// The page is being asked what happened, and should have answered by this time.
+    Ask { until: u64 }
 }
 
 /// A document in the page: the page's own, or a frame's.
@@ -39,7 +58,7 @@ pub struct Push {
 
 /// Whether a page has nothing left to do, as far as it can tell.
 @derive(Copy, Eq, Show)
-pub enum Rest { Unasked, Asked, Unknown, Resting }
+pub enum Rest { Unasked, Asked, Unknown, Timers, Resting, Skipped }
 
 pub struct Page {
     /// Tells the pages of a run apart.
@@ -63,6 +82,17 @@ pub struct Page {
     rest_asked: u64 = 0
     asked_at: u64 = 0
     asked_requests: u64 = 0
+    /// Whether the page's clock runs only as far as it is told to, and whether it still runs.
+    stepped: bool = false
+    running: bool = false
+    /// When the clock was last set going, and how many requests there were then.
+    ran_at: u64 = 0
+    ran_requests: u64 = 0
+    /// Until when the wait would have lasted.
+    skip_end: u64 = 0
+    /// Whether the time in `waitFor` was skipped, and how often the skipping began again.
+    extra_done: bool = false
+    skips: u64 = 0
     /// Since when the page has been loaded with nothing on its way, or 0.
     settled_at: u64 = 0
     /// Since when the page only waits, or 0.
@@ -129,6 +159,8 @@ pub fn Page.lifecycle(mut p: Page, id: str, loader: str, name: str) {
         if i == 0 {
             p.loaded = false
             p.rest = .Unasked
+            if p.phase is .Skipping { .. } | .Pacing { .. } { p.phase = .Loading }
+            p.running = false
         }
         return
     }
@@ -179,7 +211,7 @@ pub fn Page.settled(p: Page) -> bool { p.navigated && p.loaded && p.requests.is_
 /// on its way and waits for its half second of quiet. It may still compute.
 pub fn Page.only_waits(p: Page) -> bool {
     match p.phase {
-        .Waiting { .. } => true
+        .Waiting { .. } | .Pacing { .. } => true
         .Loading => p.loaded && p.requests.is_empty()
         _ => false
     }
