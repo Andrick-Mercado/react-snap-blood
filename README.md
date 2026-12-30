@@ -146,7 +146,7 @@ On four processors, with the pages the default settings give unless noted:
 | No `waitFor` | 2.9 s | 4.9 s |
 | No `waitFor`, `detectRest: false` | 5.9 s | |
 | `waitFor` with a selector | | 4.9 s |
-| The same and `waitUntil: load` | 3.0 s | 4.0 s, but one page kept a placeholder |
+| The same and `waitUntil: load` | 2.3 s | 3.5 s, but one page kept a placeholder |
 
 ## Differences from react-snap 1.23
 
