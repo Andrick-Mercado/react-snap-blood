@@ -44,6 +44,11 @@ priv fn free_port() -> u16 needs { std.sys.Net } fails { std.sys.IoError } {
 
 /// Runs on a copy of the example, with the `reactSnap` settings in `json`.
 priv fn run_example(example: str, json: str) -> Ran needs { std.sys.Host, std.tasks.Tasks } fails { std.sys.IoError, SnapError, BadOptions } {
+    run_example_with(example, json, [])?
+}
+
+/// The same with more arguments for Chrome.
+priv fn run_example_with(example: str, json: str, args: Vec<str>) -> Ran needs { std.sys.Host, std.tasks.Tasks } fails { std.sys.IoError, SnapError, BadOptions } {
     let from = "tests/examples/$example"
     let tmp = std.r#test.TempDir.new()?
     defer std.r#test.TempDir.close_quiet(move tmp)
@@ -51,6 +56,7 @@ priv fn run_example(example: str, json: str) -> Ran needs { std.sys.Host, std.ta
     let o = read_settings("{\"reactSnap\":$json}", .None)?.options
     o.port = free_port()?
     o.browser_args = ["--no-sandbox"]
+    for arg in args { o.browser_args.push(arg.clone()) }
     let well = snap(tmp.path(), o)?
     let index = std.sys.Fs.read_text("${tmp.path()}/build/index.html") ?? ""
     let r = Ran { well, files: [], texts: Map.new(), source_index: index }
@@ -348,12 +354,29 @@ test "snap: a run that saved nothing can be run again" {
 
 test "snap: a page that is not at rest yet is waited for" {
     provide { std.sys.Host, std.tasks.PoolTasks } {
-        let ways: Vec<str> = ["timer", "timers", "interval", "fetch", "frames", "idle", "task", "worker", "animation", "frame", "natives"]
+        let ways: Vec<str> = ["timer", "timers", "interval", "fetch", "frames", "idle", "task", "worker", "animation", "frame", "natives", "laterFetch", "laterFrames", "laterAnimation", "laterAddress", "clock"]
         let include = std.text.join(ways.map({ way => "\"/$way\"" }), ",")
         let r = run_example("rest", "{\"crawl\":false,\"include\":[$include]}")?
         assert r.well
         let missing = ways.filter({ way => !r.text("/$way/index.html").contains("all here</p>") })
         assert std.text.join(missing, " ") == ""
+        // Pages in one process share a clock, so there it is left alone.
+        let shared = run_example_with("rest", r#"{"crawl":false,"include":["/timer","/clock","/interval"]}"#, ["--process-per-site"])?
+        assert shared.well && shared.text("/clock/index.html").contains("all here</p>")
         assert run_example("rest", r#"{"crawl":false,"detectRest":false,"include":["/natives"]}"#)?.well
     }
+}
+
+test "snap: a time in waitFor passes at once where only timers are left" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let from = std.sys.Clock.now()
+        let r = run_example("rest", r#"{"crawl":false,"include":["/long"],"waitFor":15000}"#)?
+        assert r.well && r.text("/long/index.html").contains("all here</p>")
+        assert std.sys.Clock.now() - from < 14_000_000_000
+    }
+}
+
+test "crawler: reads the memory of the machine" {
+    assert memory_kb("MemTotal:       16365980 kB\nMemFree: 1 kB\n") == .Some(16365980)
+    assert memory_kb("") == .None
 }

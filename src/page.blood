@@ -35,8 +35,9 @@ pub enum Skip {
     Extra
     /// The clock stands still until this time, for what the timers may have set off.
     Hold { until: u64 }
-    /// The page is being asked what happened, and should have answered by this time.
-    Ask { until: u64 }
+    /// The page is being asked what happened, and should have answered by this time. If not, its clock
+    /// is `pushed` a little: a page in the background may draw no frame while its clock stands still.
+    Ask { until: u64, pushed: u64 }
 }
 
 /// A document in the page: the page's own, or a frame's.

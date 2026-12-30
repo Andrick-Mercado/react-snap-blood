@@ -53,7 +53,7 @@ priv const WATCH_SCRIPT: str = r#"key => {
     apply(f, self, args) { notes.unknown = name; return apply(f, self, args); },
     construct(f, args, target) { notes.unknown = name; return construct(f, args, target); },
   });
-  for (const name of ["Worker", "SharedWorker", "WebSocket", "WebSocketStream", "WebTransport", "EventSource", "RTCPeerConnection", "BroadcastChannel", "AudioContext", "OfflineAudioContext", "webkitAudioContext", "Notification"]) unknown(window, name);
+  for (const name of ["Worker", "SharedWorker", "WebSocket", "WebSocketStream", "WebTransport", "EventSource", "RTCPeerConnection", "BroadcastChannel", "AudioContext", "OfflineAudioContext", "webkitAudioContext", "Notification", "open"]) unknown(window, name);
   const promises = {
     HTMLImageElement: ["decode"], Blob: ["text", "arrayBuffer", "bytes"], StorageManager: ["estimate", "persist", "persisted"], Permissions: ["query"], MediaDevices: ["enumerateDevices"],
     ServiceWorkerContainer: ["getRegistration", "getRegistrations"], Scheduler: ["postTask"], CSSStyleSheet: ["replace"], FontFace: ["load"], FontFaceSet: ["load"], HTMLMediaElement: ["play"],
@@ -67,14 +67,16 @@ priv const WATCH_SCRIPT: str = r#"key => {
   };
   for (const type in methods) if (window[type]) for (const name of methods[type]) unknown(window[type].prototype, name);
   // The page can never settle by itself from here on.
-  notes.lost = () => notes.unknown || frames.length || [...document.querySelectorAll("video,audio")].some(m => !m.paused || m.autoplay || m.networkState === 2) || document.querySelector("meta[http-equiv=refresh i],marquee,embed,object,animate,set,animateTransform,animateMotion");
+  const media = test => [...document.querySelectorAll("video,audio")].some(test);
+  notes.lost = () => notes.unknown || frames.length || media(m => !m.paused || m.autoplay) || document.querySelector("meta[http-equiv=refresh i],marquee,embed,object,animate,set,animateTransform,animateMotion");
+  notes.works = () => notes.pending || media(m => m.networkState === 2);
   notes.animates = () => document.getAnimations().some(a => a.playState === "running" && a.effect && a.effect.getComputedTiming().endTime !== Infinity);
   // Whether something other than a timer happened since the last mark, for a page whose clock stands still.
   notes.mark = () => { notes.marked = [notes.moves, notes.frames]; };
   notes.since = async () => {
     // Frames still come, and with them the end of an animation.
     await new Promise(done => frame(() => frame(done)));
-    return notes.lost() || notes.frames !== notes.marked[1] || notes.animates() || notes.pending ? "live" : notes.moves !== notes.marked[0] ? "moved" : "still";
+    return notes.lost() || notes.frames !== notes.marked[1] || notes.animates() || notes.works() ? "live" : notes.moves !== notes.marked[0] ? "moved" : "still";
   };
   new MutationObserver(touch).observe(document, { subtree: true, childList: true, attributes: true, characterData: true });
 }"#
@@ -86,7 +88,7 @@ priv const WATCH_SCRIPT: str = r#"key => {
 priv const REST_SCRIPT: str = r#"async (key, horizon, still) => {
   const notes = window[Symbol.for(key)];
   if (!notes) return "";
-  const { now, later, frame, lost, animates } = notes;
+  const { now, later, frame, lost, works, animates } = notes;
   const step = 16;
   let since = now(), stirred = since;
   for (;;) {
@@ -99,7 +101,7 @@ priv const REST_SCRIPT: str = r#"async (key, horizon, still) => {
     for (const [id, time] of notes.timers) if (time < due - 8) notes.timers.delete(id); else next = Math.min(next, time);
     for (const { from, every } of notes.repeats.values()) next = Math.min(next, at + every - (at - from) % every, every < 1000 ? at : Infinity);
     // A late step means that the page was computing.
-    if (at > due + 12 || notes.pending) { since = stirred = at; continue; }
+    if (at > due + 12 || works()) { since = stirred = at; continue; }
     if (next < at + horizon) {
       since = at;
       stirred = Math.max(stirred, notes.stirred);
@@ -112,7 +114,7 @@ priv const REST_SCRIPT: str = r#"async (key, horizon, still) => {
     if (at < since + still) continue;
     if (animates()) { since = at; continue; }
     await new Promise(done => frame(() => frame(done)));
-    if (notes.touched > since || notes.pending || lost()) continue;
+    if (notes.touched > since || works() || lost()) continue;
     return "rest";
   }
 }"#
