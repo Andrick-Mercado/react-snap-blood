@@ -48,7 +48,7 @@ The part after `@` picks the version:
 | | |
 | --- | --- |
 | `@v0.3.0` | Exactly that release |
-| `@v0.3` | The newest 0.2 release, so fixes only |
+| `@v0.3` | The newest 0.3 release, so fixes only |
 | `@v0` | The newest 0 release |
 | `@main`, or a commit | That code, built on each run, which takes about half a minute |
 
