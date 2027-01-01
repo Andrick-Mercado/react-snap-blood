@@ -134,7 +134,20 @@ priv const WATCH_SCRIPT: str = r#"key => {
   // Runs the animations to their end sooner, when nothing else happens that they have to keep in step with.
   notes.hurry = () => { for (const a of document.getAnimations()) if (a.playState === "running" && a.timeline === document.timeline && a.playbackRate === 1 && a.effect && a.effect.getComputedTiming().endTime !== Infinity) a.updatePlaybackRate(20); };
   // Whether something other than a timer happened since the last mark, for a page whose clock stands still.
-  notes.mark = () => { notes.marked = [notes.moves, notes.frames]; };
+  // From then on the animations' own time stands still as well, until real time gets to where the clock
+  // ran. So they are ended here, when the page's clock says that they are over.
+  const begun = new WeakMap();
+  const end = () => {
+    for (const a of document.getAnimations()) {
+      if (a.playState !== "running" || a.timeline !== document.timeline || !a.effect || !(a.playbackRate > 0)) continue;
+      const last = a.effect.getComputedTiming().endTime;
+      if (last === Infinity) continue;
+      if (!begun.has(a)) begun.set(a, now() + (last - a.currentTime) / a.playbackRate);
+      else if (now() >= begun.get(a)) a.finish();
+    }
+    later(end, 16);
+  };
+  notes.mark = () => { if (!notes.marked) end(); notes.marked = [notes.moves, notes.frames]; };
   notes.since = async () => {
     // Frames still come, and with them the end of an animation.
     await new Promise(done => frame(() => frame(done)));
