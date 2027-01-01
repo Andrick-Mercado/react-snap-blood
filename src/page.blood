@@ -107,7 +107,8 @@ pub struct Page {
     /// Requests on their way, by number, to name them when the page never settles.
     requests: Map<str, str>
     /// Requests for scripts that a script asked for, which run some time after they arrive.
-    scripts: Set<str>
+    /// With how many bytes of them have come.
+    scripts: Map<str, u64>
     /// When the last of them should be compiled.
     compiled_at: u64 = 0
     /// How many requests the page has made.
@@ -123,7 +124,7 @@ pub struct Page {
 }
 
 pub fn Page.new(number: u64, route: str, deadline: u64) -> Page {
-    Page { number, route: route.clone(), deadline, requests: Map.new(), scripts: Set.new(), frame_requests: Map.new(), ajax_wanted: Map.new() }
+    Page { number, route: route.clone(), deadline, requests: Map.new(), scripts: Map.new(), frame_requests: Map.new(), ajax_wanted: Map.new() }
 }
 
 priv fn frame_index(p: Page, id: str) -> Option<u64> {

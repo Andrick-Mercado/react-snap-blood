@@ -18,6 +18,7 @@ priv const LEAST_MEMORY_KB: u64 = 3_500_000
 /// skipping may begin again.
 priv const HALF_MS: u64 = 500
 priv const PACE_MS: u64 = 50
+priv const MOST_PACE_MS: u64 = 200
 priv const ASK_MS: u64 = 50
 priv const PUSH_MS: u64 = 17
 priv const MOST_PUSHES: u64 = 6
@@ -404,9 +405,12 @@ priv fn Crawl.on_since(mut c: Crawl, mut chrome: Chrome, i: u64, answer: str) ne
     c.pace(mut chrome, i)?
 }
 
-/// Gives the page the rest of the wait in real time.
-priv fn Crawl.pace(mut c: Crawl, mut chrome: Chrome, i: u64) needs { std.sys.Process } fails { ChromeError } {
+/// Gives the page a wait in real time: all of it, because what it does now has only begun.
+priv fn Crawl.pace(mut c: Crawl, mut chrome: Chrome, i: u64) needs { std.sys.Process, std.sys.Clock } fails { ChromeError } {
     c.to_front(mut chrome, i)?
+    let now = std.sys.Clock.now()
+    c.pages[i].ran_at = now
+    if c.pages[i].skip_end < now + QUIET_NS { c.pages[i].skip_end = now + QUIET_NS }
     c.pages[i].phase = .Pacing { until: c.pages[i].skip_end }
     c.pages[i].deadline = c.pages[i].skip_end + ANSWER_NS
 }
@@ -417,8 +421,10 @@ priv fn Crawl.advance(mut c: Crawl, mut chrome: Chrome, i: u64) needs { std.sys.
     if !c.pages[i].settled() { c.pages[i].settled_at = 0 } else if c.pages[i].settled_at == 0 { c.pages[i].settled_at = now }
     // From the first skipped wait on, time passes in the page only as it is let.
     if c.pages[i].stepped && c.pages[i].phase is .Loading | .Seeking | .Pacing { .. } | .Waiting { .. } && now >= c.pages[i].ran_at + PACE_MS * 1_000_000 {
+        // As much as has passed, so that the page's clock does not fall behind.
+        let passed = (now - c.pages[i].ran_at) / 1_000_000
         c.pages[i].ran_at = now
-        let _ = c.ask(mut chrome, i, .Run, "Emulation.setVirtualTimePolicy", "{\"policy\":\"advance\",\"budget\":$PACE_MS}")?
+        let _ = c.ask(mut chrome, i, .Run, "Emulation.setVirtualTimePolicy", "{\"policy\":\"advance\",\"budget\":${if passed < MOST_PACE_MS { passed } else { MOST_PACE_MS }}}")?
     }
     if c.pages[i].phase is .Skipping { step } { c.skip(mut chrome, i, step)? }
     if c.pages[i].phase is .Pacing { until } && now >= until { c.end_wait(i) }
@@ -555,15 +561,22 @@ priv fn Crawl.on_event(mut c: Crawl, mut chrome: Chrome, i: u64, method: str, pa
             if dig_str(params, ["type"]) == "Document" { c.pages[i].frame_requests.insert(dig_str(params, ["frameId"]), dig_str(params, ["requestId"])) }
             c.pages[i].requests.insert(dig_str(params, ["requestId"]), dig_str(params, ["request", "url"]))
             c.pages[i].made += 1
-            if dig_str(params, ["type"]) == "Script" && dig_str(params, ["initiator", "type"]) == "script" { let _ = c.pages[i].scripts.insert(dig_str(params, ["requestId"])) }
+            if dig_str(params, ["type"]) == "Script" && dig_str(params, ["initiator", "type"]) == "script" { let _ = c.pages[i].scripts.insert(dig_str(params, ["requestId"]), 0) }
         }
         "Network.loadingFinished" | "Network.loadingFailed" => {
             let _ = c.pages[i].requests.remove(dig_str(params, ["requestId"]))
-            if c.pages[i].scripts.remove(dig_str(params, ["requestId"])) {
-                let size = if dig(params, ["encodedDataLength"]) is .Some(n) { n.as_f64() ?? 0.0 } else { 1_000_000.0 }
-                let takes = COMPILE_NS + size.to_u64() * COMPILE_BYTE_NS
+            if c.pages[i].scripts.remove(dig_str(params, ["requestId"])) is .Some(size) {
+                let takes = COMPILE_NS + size * COMPILE_BYTE_NS
                 let at = std.sys.Clock.now() + (if takes < COMPILE_MOST_NS { takes } else { COMPILE_MOST_NS })
                 if at > c.pages[i].compiled_at { c.pages[i].compiled_at = at }
+            }
+        }
+        // The length after unpacking, and also of what came from the browser's cache.
+        "Network.dataReceived" => {
+            let id = dig_str(params, ["requestId"])
+            if (try c.pages[i].scripts.get(id)) is .Ok(size) {
+                let more = if dig(params, ["dataLength"]) is .Some(n) { n.as_u64() ?? 0 } else { 0 }
+                c.pages[i].scripts.insert(id, size + more)
             }
         }
         "Network.responseReceived" => c.on_response(i, params)
@@ -726,12 +739,14 @@ priv fn Crawl.on_reply(mut c: Crawl, mut chrome: Chrome, id: u64, move pending: 
         if !(c.pages[i].rest is .Asked) || c.pages[i].rest_asked != id { return }
         let answer = dig_str(reply, ["result", "result", "value"])
         if answer.is_empty() { c.unsure = true }
+        // Its service worker may have taken long to start, and answers only now.
+        if answer == "wait" && c.pages[i].settled_at != 0 { c.pages[i].settled_at = std.sys.Clock.now() }
         let skips = answer == "timers" && c.skips
         // Requests that came meanwhile do not matter if they ended long enough ago.
         let now = std.sys.Clock.now()
         let still = STILL_MS * 1_000_000
         let long = c.pages[i].settled() && c.pages[i].settled_at != 0 && now >= c.pages[i].settled_at + still && now >= c.pages[i].compiled_at + still
-        c.pages[i].rest = if answer.is_empty() || (answer == "timers" && !skips) { .Unknown } else if !long && !(c.pages[i].settled() && c.pages[i].made == c.pages[i].asked_requests) { .Unasked } else if skips { .Timers } else { .Resting }
+        c.pages[i].rest = if answer.is_empty() || answer == "wait" || (answer == "timers" && !skips) { .Unknown } else if !long && !(c.pages[i].settled() && c.pages[i].made == c.pages[i].asked_requests) { .Unasked } else if skips { .Timers } else { .Resting }
         return
     }
     let wrong = dig_str(reply, ["error", "message"])

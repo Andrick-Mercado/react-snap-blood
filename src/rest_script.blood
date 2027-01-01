@@ -34,7 +34,16 @@ priv const WATCH_SCRIPT: str = r#"key => {
     notes.repeats.delete(Number(args[0]));
     return apply(f, self, args);
   } });
-  for (const name of ["requestAnimationFrame", "requestIdleCallback"]) put(window, name, { apply(f, self, args) { stir(); notes.frames++; return apply(f, self, args); } });
+  const frameLike = name => ({ apply(f, self, args) {
+    stir();
+    notes.frames++;
+    const call = args[0];
+    // Once the clock ran ahead, Chrome gives frames the time at which it did until real time gets there,
+    // and what moves with the frames would stand still.
+    if (notes.marked && name === "requestAnimationFrame" && typeof call === "function") args = [time => call(Math.max(time, now()))];
+    return apply(f, self, args);
+  } });
+  for (const name of ["requestAnimationFrame", "requestIdleCallback"]) put(window, name, frameLike(name));
 
   // Work outside the page's thread that ends with a promise.
   const counted = { apply(f, self, args) {
@@ -47,30 +56,83 @@ priv const WATCH_SCRIPT: str = r#"key => {
   if (window.WebAssembly) for (const name of ["compile", "compileStreaming", "instantiate", "instantiateStreaming"]) put(WebAssembly, name, counted);
   if (window.SubtleCrypto) for (const name of Object.getOwnPropertyNames(SubtleCrypto.prototype)) if (name !== "constructor") put(SubtleCrypto.prototype, name, counted);
   put(window, "createImageBitmap", counted);
+  // Work that ends with one of these events on what the call returns.
+  const until = (...events) => ({ apply(f, self, args) {
+    const work = apply(f, self, args);
+    let open = true;
+    notes.pending++;
+    const end = () => { if (open) { open = false; notes.pending--; stir(); } };
+    for (const name of events) work.addEventListener(name, end);
+    return work;
+  } });
+  if (window.IDBFactory) for (const name of ["open", "deleteDatabase"]) put(IDBFactory.prototype, name, until("success", "error"));
+  if (window.IDBDatabase) put(IDBDatabase.prototype, "transaction", until("complete", "abort"));
+  // A service worker answers no requests here. What it can still do is tell the page that it is installed.
+  if (window.ServiceWorkerContainer) put(ServiceWorkerContainer.prototype, "register", { apply(f, self, args) {
+    const work = apply(f, self, args);
+    notes.pending++;
+    const end = () => { notes.pending--; stir(); };
+    work.then(registration => {
+      const worker = registration.installing || registration.waiting;
+      const done = () => worker.state === "activated" || worker.state === "redundant" || worker.state === "installed" && registration.active;
+      if (!worker || done()) return end();
+      const see = () => { stir(); if (done()) { worker.removeEventListener("statechange", see); end(); } };
+      worker.addEventListener("statechange", see);
+    }, end);
+    return work;
+  } });
+  // A message to the other pages of the site, or to another channel in this one.
+  if (window.BroadcastChannel) put(BroadcastChannel.prototype, "postMessage", { apply(f, self, args) {
+    notes.pending++;
+    later(() => { notes.pending--; stir(); }, 100);
+    return apply(f, self, args);
+  } });
+  // A connection can bring something at any time, but not before it is open or once it is closed.
+  const links = [];
+  for (const name of ["WebSocket", "EventSource"]) put(window, name, { construct(f, args, target) {
+    const link = construct(f, args, target);
+    links.push(link);
+    for (const event of ["open", "error", "close"]) link.addEventListener(event, stir);
+    return link;
+  } });
+  // Frames of other sites reach the page only with messages, and with the event that they have loaded.
+  let listens = false;
+  put(EventTarget.prototype, "addEventListener", { apply(f, self, args) {
+    if (args[0] === "message" && (self === window || self === undefined || self === null)) listens = true;
+    return apply(f, self, args);
+  } });
+  // Until it has loaded, every frame holds an empty document of this site.
+  const shown = new WeakSet();
+  document.addEventListener("load", event => { if (event.target instanceof HTMLIFrameElement) { shown.add(event.target); stir(); } }, true);
+  const reachable = frame => { try { return !!frame.contentDocument; } catch { return true; } };
+  const framed = () => frames.length && (listens || window.onmessage || [...document.querySelectorAll("iframe")].some(frame => shown.has(frame) && reachable(frame)) || document.querySelector("frame") || frames.length !== document.querySelectorAll("iframe").length);
 
   // What can change the page at any time, without a sign of it before.
   const unknown = (owner, name) => put(owner, name, {
     apply(f, self, args) { notes.unknown = name; return apply(f, self, args); },
     construct(f, args, target) { notes.unknown = name; return construct(f, args, target); },
   });
-  for (const name of ["Worker", "SharedWorker", "WebSocket", "WebSocketStream", "WebTransport", "EventSource", "RTCPeerConnection", "BroadcastChannel", "AudioContext", "OfflineAudioContext", "webkitAudioContext", "Notification", "open"]) unknown(window, name);
+  for (const name of ["Worker", "SharedWorker", "WebSocketStream", "WebTransport", "RTCPeerConnection", "AudioContext", "OfflineAudioContext", "webkitAudioContext", "Notification", "open"]) unknown(window, name);
   const promises = {
     HTMLImageElement: ["decode"], Blob: ["text", "arrayBuffer", "bytes"], StorageManager: ["estimate", "persist", "persisted"], Permissions: ["query"], MediaDevices: ["enumerateDevices"],
-    ServiceWorkerContainer: ["getRegistration", "getRegistrations"], Scheduler: ["postTask"], CSSStyleSheet: ["replace"], FontFace: ["load"], FontFaceSet: ["load"], HTMLMediaElement: ["play"],
+    ServiceWorkerContainer: ["getRegistration", "getRegistrations"], LockManager: ["request", "query"], IDBFactory: ["databases"],
+    CacheStorage: ["open", "match", "has", "keys", "delete"], Cache: ["match", "matchAll", "add", "addAll", "put", "delete", "keys"], Scheduler: ["postTask"], CSSStyleSheet: ["replace"], FontFace: ["load"], FontFaceSet: ["load"], HTMLMediaElement: ["play"],
   };
   for (const type in promises) if (window[type]) for (const name of promises[type]) put(window[type].prototype, name, counted);
   const methods = {
-    IDBFactory: ["open", "deleteDatabase", "databases"], CacheStorage: ["open", "match", "has", "keys", "delete"], FileReader: ["readAsText", "readAsArrayBuffer", "readAsDataURL", "readAsBinaryString"],
-    Blob: ["stream"], ServiceWorkerContainer: ["register"], LockManager: ["request", "query"], StorageManager: ["getDirectory"],
+    FileReader: ["readAsText", "readAsArrayBuffer", "readAsDataURL", "readAsBinaryString"],
+    Blob: ["stream"], ServiceWorker: ["postMessage"], StorageManager: ["getDirectory"],
     Geolocation: ["getCurrentPosition", "watchPosition"], MediaDevices: ["getUserMedia"], Navigator: ["getBattery", "requestMIDIAccess"],
     HTMLCanvasElement: ["toBlob"], OffscreenCanvas: ["convertToBlob"], Document: ["startViewTransition"],
   };
   for (const type in methods) if (window[type]) for (const name of methods[type]) unknown(window[type].prototype, name);
   // The page can never settle by itself from here on.
   const media = test => [...document.querySelectorAll("video,audio")].some(test);
-  notes.lost = () => notes.unknown || frames.length || media(m => !m.paused || m.autoplay) || document.querySelector("meta[http-equiv=refresh i],marquee,embed,object,animate,set,animateTransform,animateMotion");
-  notes.works = () => notes.pending || media(m => m.networkState === 2);
+  notes.lost = () => notes.unknown || framed() || links.some(link => link.readyState === 1) || media(m => !m.paused || m.autoplay) || document.querySelector("meta[http-equiv=refresh i],marquee,embed,object,animate,set,animateTransform,animateMotion");
+  notes.works = () => notes.pending || links.some(link => link.readyState === 0) || [...document.querySelectorAll("iframe")].some(frame => !shown.has(frame)) || media(m => m.networkState === 2);
   notes.animates = () => document.getAnimations().some(a => a.playState === "running" && a.effect && a.effect.getComputedTiming().endTime !== Infinity);
+  // Runs the animations to their end sooner, when nothing else happens that they have to keep in step with.
+  notes.hurry = () => { for (const a of document.getAnimations()) if (a.playState === "running" && a.timeline === document.timeline && a.playbackRate === 1 && a.effect && a.effect.getComputedTiming().endTime !== Infinity) a.updatePlaybackRate(20); };
   // Whether something other than a timer happened since the last mark, for a page whose clock stands still.
   notes.mark = () => { notes.marked = [notes.moves, notes.frames]; };
   notes.since = async () => {
@@ -82,19 +144,20 @@ priv const WATCH_SCRIPT: str = r#"key => {
 }"#
 
 /// A function expression that answers "rest" when the page is at rest, "timers" when only timers keep
-/// it from that, and "" when it cannot tell. `window` is how many
+/// it from that, and "" when it cannot tell. "wait" says so too, of a page that gives its service
+/// worker orders: that takes no processor time from the other pages, as workers can. `window` is how many
 /// milliseconds from now on the page could still have changed what gets saved: a timer that is due
 /// later than that does not matter. `least` is how long the page is watched at least, and `still` how
 /// long nothing may have happened in the end.
 priv const REST_SCRIPT: str = r#"async (key, horizon, least, still) => {
   const notes = window[Symbol.for(key)];
   if (!notes) return "";
-  const { now, later, frame, lost, works, animates } = notes;
+  const { now, later, frame, lost, works, animates, hurry } = notes;
   const step = 16;
   let since = now(), stirred = since;
   const from = since + least;
   for (;;) {
-    if (lost()) return "";
+    if (lost()) return notes.unknown === "postMessage" ? "wait" : "";
     const due = now() + step;
     await new Promise(done => later(done, step));
     const at = now();
@@ -108,15 +171,16 @@ priv const REST_SCRIPT: str = r#"async (key, horizon, least, still) => {
       since = at;
       stirred = Math.max(stirred, notes.stirred);
       if (at < stirred + still || at < from) continue;
-      if (!animates()) return "timers";
+      // A frame can share this page's process, and with it the clock, so that is left alone.
+      if (!animates() && !frames.length) return "timers";
       stirred = at;
       continue;
     }
     if (notes.touched > since) since = notes.touched;
     if (at < since + still || at < from) continue;
-    if (animates()) { since = at; continue; }
+    if (animates()) { hurry(); since = at; continue; }
     await new Promise(done => frame(() => frame(done)));
-    if (notes.touched > since || works() || lost()) continue;
+    if (notes.touched > since || works() || lost() || animates()) continue;
     return "rest";
   }
 }"#

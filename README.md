@@ -47,8 +47,8 @@ The part after `@` picks the version:
 
 | | |
 | --- | --- |
-| `@v0.4.0` | Exactly that release |
-| `@v0.4` | The newest 0.4 release, so fixes only |
+| `@v0.5.0` | Exactly that release |
+| `@v0.5` | The newest 0.5 release, so fixes only |
 | `@v0` | The newest 0 release |
 | `@main`, or a commit | That code, built on each run, which takes about half a minute |
 
@@ -130,8 +130,11 @@ Most of a run would be waiting, so the program skips what it can:
 - When only timers are left, the page's clock runs ahead through the wait, `waitFor: 6000`
   included. If the timers set off something that takes real time, such as a request, the page gets
   that time.
-- Pages that use workers, sockets, frames, playing media or a database cannot be known to be done.
-  Those get the full wait.
+- Pages that use workers, open sockets, frames of their own site, playing media or an animation that
+  never ends, such as a canvas or smooth scrolling, cannot be known to be done. Those get the full
+  wait. Service workers, IndexedDB, caches, sockets that do not connect and most embeds of other
+  sites are followed to their end instead.
+- CSS and Web Animations that end are played faster when nothing else is going on.
 - When a job uses the action at a version tag, it fetches the program and reads Chrome into memory
   while the job's earlier steps run.
 
@@ -160,6 +163,19 @@ On four processors, with the pages the default settings give unless noted:
 | No `waitFor`, `detectRest: false` | 5.7 s | |
 | `waitFor` with a selector | | 5.0 s |
 | The same and `waitUntil: load` | | 4.2 s, but one page kept a placeholder |
+
+The same small app of 26 pages, with lazy-loaded pages and data from a JSON file, in several
+frameworks, on four processors with default settings:
+
+| | react-snap 1.23.0 | v0.4.0 | v0.5.0 |
+| --- | --- | --- | --- |
+| React | 9.2 s | 5.0 s | 2.6 s |
+| Angular | 8.9 s | 3.4 s | 2.0 s |
+| Svelte | 7.5 s | 4.0 s | 2.3 s |
+| Vue | 8.8 s | 2.9 s | 2.2 s |
+| React with a service worker | 8.8 s | 5.7 s | 2.7 s |
+| React with Supabase | 8.9 s | 5.9 s | 2.7 s |
+| React with an embed of another site | 8.9 s | 5.8 s | 3.0 s |
 
 ## Differences from react-snap 1.23
 
