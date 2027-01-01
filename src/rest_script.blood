@@ -84,13 +84,15 @@ priv const WATCH_SCRIPT: str = r#"key => {
 /// A function expression that answers "rest" when the page is at rest, "timers" when only timers keep
 /// it from that, and "" when it cannot tell. `window` is how many
 /// milliseconds from now on the page could still have changed what gets saved: a timer that is due
-/// later than that does not matter. `still` is how long nothing may have happened.
-priv const REST_SCRIPT: str = r#"async (key, horizon, still) => {
+/// later than that does not matter. `least` is how long the page is watched at least, and `still` how
+/// long nothing may have happened in the end.
+priv const REST_SCRIPT: str = r#"async (key, horizon, least, still) => {
   const notes = window[Symbol.for(key)];
   if (!notes) return "";
   const { now, later, frame, lost, works, animates } = notes;
   const step = 16;
   let since = now(), stirred = since;
+  const from = since + least;
   for (;;) {
     if (lost()) return "";
     const due = now() + step;
@@ -105,13 +107,13 @@ priv const REST_SCRIPT: str = r#"async (key, horizon, still) => {
     if (next < at + horizon) {
       since = at;
       stirred = Math.max(stirred, notes.stirred);
-      if (at < stirred + still) continue;
+      if (at < stirred + still || at < from) continue;
       if (!animates()) return "timers";
       stirred = at;
       continue;
     }
     if (notes.touched > since) since = notes.touched;
-    if (at < since + still) continue;
+    if (at < since + still || at < from) continue;
     if (animates()) { since = at; continue; }
     await new Promise(done => frame(() => frame(done)));
     if (notes.touched > since || works() || lost()) continue;
@@ -121,7 +123,7 @@ priv const REST_SCRIPT: str = r#"async (key, horizon, still) => {
 
 pub fn watch_expression(key: str) -> str { "($WATCH_SCRIPT)(${std.json.encode(key)})" }
 
-pub fn rest_expression(key: str, horizon_ms: u64, still_ms: u64) -> str { "($REST_SCRIPT)(${std.json.encode(key)},$horizon_ms,$still_ms)" }
+pub fn rest_expression(key: str, horizon_ms: u64, least_ms: u64, still_ms: u64) -> str { "($REST_SCRIPT)(${std.json.encode(key)},$horizon_ms,$least_ms,$still_ms)" }
 
 /// Notes where a page stands whose clock was stopped, and later tells what happened since: "still"
 /// for nothing, "moved", or "live" when it needs time to pass: some work outside the page's thread

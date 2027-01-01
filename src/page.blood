@@ -108,7 +108,8 @@ pub struct Page {
     requests: Map<str, str>
     /// Requests for scripts that a script asked for, which run some time after they arrive.
     scripts: Set<str>
-    script_at: u64 = 0
+    /// When the last of them should be compiled.
+    compiled_at: u64 = 0
     /// How many requests the page has made.
     made: u64 = 0
     /// The number of the last request for each frame's document.
