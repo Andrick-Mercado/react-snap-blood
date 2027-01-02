@@ -23,6 +23,19 @@
         laterAnimation: () => setTimeout(() => { document.body.animate([{ opacity: 0.5 }, { opacity: 1 }], 300).onfinish = done; }, 200),
         laterAddress: () => { if (location.search) done(); else setTimeout(() => { location.search = "?2"; }, 300); },
         clock: () => { const end = Date.now() + 700; const look = () => { if (Date.now() < end) setTimeout(look, 50); else done(); }; look(); },
+        // What apps commonly use, and a page can tell the end of.
+        lateFrame: async () => { while (performance.now() < 450) await crypto.subtle.digest("SHA-256", new Uint8Array(1e6)); requestAnimationFrame(() => requestAnimationFrame(done)); },
+        fade: () => setTimeout(() => { let from; const step = now => { from ??= now; document.body.style.opacity = Math.min(1, (now - from) / 400); if (now < from + 400) requestAnimationFrame(step); else done(); }; requestAnimationFrame(step); }, 400),
+        move: () => setTimeout(() => { document.body.animate([{ opacity: 0.5 }, { opacity: 1 }], 450).onfinish = done; }, 400),
+        animations: () => { let n = 0; const next = () => { document.body.animate([{ opacity: 0.5 }, { opacity: 1 }], 150).onfinish = () => ++n < 3 ? next() : done(); }; next(); },
+        database: () => { const open = indexedDB.open("rest", 1); open.onupgradeneeded = () => open.result.createObjectStore("s"); open.onsuccess = async () => {
+          for (let i = 0; i < 20; i++) await new Promise(next => { const t = open.result.transaction("s", "readwrite"); t.objectStore("s").put(i, i); t.oncomplete = next; });
+          open.result.transaction("s").objectStore("s").count().onsuccess = done;
+        }; },
+        serviceWorker: async () => { const worker = (await navigator.serviceWorker.register("/worker.js")).installing; if (!worker) return done(); worker.onstatechange = () => { if (worker.state === "activated") done(); }; },
+        socket: () => { new WebSocket("ws://" + location.host + "/none").onclose = () => setTimeout(done, 100); },
+        channel: () => { const a = new BroadcastChannel("rest"), b = new BroadcastChannel("rest"); b.onmessage = () => setTimeout(done, 50); a.postMessage(1); },
+        lock: () => navigator.locks.request("rest", () => wait(50)).then(done),
         long: () => setTimeout(done, 2500),
         natives: () => { if (setTimeout.name === "setTimeout" && /native code/.test(setTimeout) && !Object.keys(window).some(key => /react-snap/.test(key))) done(); },
       };

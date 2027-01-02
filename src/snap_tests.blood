@@ -367,6 +367,27 @@ test "snap: a page that is not at rest yet is waited for" {
     }
 }
 
+test "snap: pages in background tabs get their animation frames" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        // Alone, because after a page that cannot tell when it is done the next get windows.
+        for way in ["lateFrame", "fade", "fade", "fade", "move"] {
+            let r = run_example("rest", "{\"crawl\":false,\"include\":[\"/$way\"]}")?
+            assert r.well && r.text("/$way/index.html").contains("all here</p>")
+        }
+    }
+}
+
+test "snap: animations, databases and the like are followed to their end" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let ways: Vec<str> = ["animations", "database", "serviceWorker", "socket", "channel", "lock"]
+        let include = std.text.join(ways.map({ way => "\"/$way\"" }), ",")
+        let r = run_example("rest", "{\"crawl\":false,\"include\":[$include]}")?
+        assert r.well
+        let missing = ways.filter({ way => !r.text("/$way/index.html").contains("all here</p>") })
+        assert std.text.join(missing, " ") == ""
+    }
+}
+
 test "snap: a time in waitFor passes at once where only timers are left" {
     provide { std.sys.Host, std.tasks.PoolTasks } {
         let from = std.sys.Clock.now()
